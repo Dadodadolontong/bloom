@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 test('authenticated Evolution events, replay, checkout, payment and takeover', async () => {
   const sent = []
+  let rejectNotice = false
   let release
   const hold = new Promise((resolve) => {
     release = resolve
@@ -54,6 +55,10 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
       )
     }
     sent.push([req.url, JSON.parse(raw)])
+    if (rejectNotice && raw.includes('Saya teruskan')) {
+      res.writeHead(400)
+      return res.end()
+    }
     res.end(JSON.stringify({ url: 'https://example.invalid/cart' }))
   })
   mock.listen(0, '127.0.0.1')
@@ -340,21 +345,26 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     await api('evolution', event('handoff', 'admin'))
     await api('evolution', event('handoff', 'admin'))
     await api('evolution', event('follow-up', 'Are you there?'))
-    for (let i = 0; i < 50 && sent.length < 9; i++)
+    for (let i = 0; i < 50 && sent.length < 10; i++)
       await new Promise((r) => setTimeout(r, 20))
-    assert.equal(sent.length, 9)
-    assert.equal(sent[7][1].number, staff.phone)
-    assert.match(sent[7][1].text, /dialihkan/)
-    assert.match(
-      sent[7][1].text,
-      /Alasan: Pelanggan meminta berbicara dengan staf/,
-    )
+    assert.equal(sent.length, 10)
+    assert.notEqual(sent[7][1].number, staff.phone)
+    assert.match(sent[7][1].text, /teruskan/i)
+    const notice = (await state()).customers[0].chat.at(-2)
+    assert.equal(notice.acknowledgement, true)
+    assert.equal(notice.response, undefined)
+    assert.equal(sent[8][1].number, staff.phone)
+    assert.match(sent[8][1].text, /dialihkan/)
     assert.match(
       sent[8][1].text,
       /Alasan: Pelanggan meminta berbicara dengan staf/,
     )
-    assert.match(sent[8][1].text, /Pesan baru/)
-    assert.ok(!sent[8][1].text.includes('Are you there'))
+    assert.match(
+      sent[9][1].text,
+      /Alasan: Pelanggan meminta berbicara dengan staf/,
+    )
+    assert.match(sent[9][1].text, /Pesan baru/)
+    assert.ok(!sent[9][1].text.includes('Are you there'))
     const staffLogin = await api('login', {
       username: staff.username,
       password: staff.password,
@@ -408,8 +418,13 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     await api('evolution', event('new-order', 'Harga Sample?'))
     assert.equal((await state()).customers[0].mode, 'Autopilot')
     assert.equal((await state()).recoveryStats.auto, 1)
+    rejectNotice = true
     await api('evolution', event('medical', 'Boleh diminum saat hamil?'))
-    assert.equal((await state()).customers[0].recovery.sensitive, true)
+    const failed = (await state()).customers[0]
+    assert.equal(failed.recovery.sensitive, true)
+    assert.equal(failed.chat.at(-1).status, 'Failed')
+    assert.equal(failed.mode, 'Human')
+    assert.match(failed.waiting.reason, /kesehatan.*belum terkonfirmasi/)
     assert.equal(
       (await api('action', { action: 'mode', mode: 'Autopilot', id })).status,
       400,

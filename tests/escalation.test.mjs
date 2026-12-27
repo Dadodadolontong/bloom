@@ -53,3 +53,49 @@ test('highest priority wins after hours, including an existing sensitive match',
   assert.ok((await run('obat dokter boleh stop?')).sensitive)
   assert.ok((await run('STOP')).stop)
 })
+
+test('BPOM registration uses only unambiguous approved knowledge after escalation checks', async () => {
+  const policy = structuredClone(defaults)
+  const product = {
+    id: 'a',
+    name: 'Sample',
+    unified: true,
+    info: 'Sample\nTerdaftar di BPOM TR123456789',
+    units: [{ id: 'u', label: 'Box', price: 100, stock: 1 }],
+  }
+  const s = {
+    products: [product],
+    orders: [],
+    policy,
+    policyDraft: structuredClone(policy),
+  }
+  const run = (text) => evaluate(s, { lastProduct: 0, chat: [] }, text)
+  for (const question of [
+    'Ada sertifikat bpom nya?',
+    'Apakah ada sertifikat bpom',
+    'Nomor BPOM Sample berapa?',
+  ]) {
+    const answer = await run(question)
+    assert.equal(answer.fixed, true)
+    assert.match(answer.text, /Sample.*TR123456789/)
+  }
+  assert.ok((await run('BPOM aman untuk ibu hamil?')).human)
+  assert.doesNotMatch(
+    (await run('Kirim foto sertifikat BPOM')).text || '',
+    /TR123456789/,
+  )
+  policy.escalations = [
+    {
+      scope: 'a',
+      phrases: 'bpom',
+      priority: 'high',
+      reason: 'Verify document',
+    },
+  ]
+  assert.equal((await run('BPOM?')).reason, 'Verify document')
+  policy.escalations = []
+  product.info += '\nBPOM TR987654321'
+  assert.match((await run('BPOM?')).reason, /beberapa/)
+  product.info = ''
+  assert.match((await run('BPOM?')).reason, /tidak tercantum/)
+})

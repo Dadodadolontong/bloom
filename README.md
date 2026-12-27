@@ -221,13 +221,15 @@ Link a product to a brand under AI Agent → Brand profiles. Set brand-wide rule
 
 ## Escalation priorities
 
-Use AI Agent for shared triggers and CS business hours, or Product AI rules for product triggers. Enter local service days, timezone, opening and closing times and explicit holiday dates. Alerts are independent of working hours. The highest matching priority wins. Open, closed and urgent acknowledgments are drafts for a staff member to review and send. They do not count as replies until submitted. Maintain the holiday list manually. Test with `node --test tests/escalation.test.mjs`.
+Use AI Agent for shared triggers and CS business hours, or Product AI rules for product triggers. Enter local service days, timezone, opening and closing times and explicit holiday dates. Alerts are independent of working hours. The highest matching priority wins. When active Autopilot hands an incoming question to staff, it submits the open, closed or urgent message first. Failed delivery still alerts staff. This notice leaves the conversation in the queue and does not count as a staff response. Copilot keeps the message as a draft. Maintain the holiday list manually. Test with `node --test tests/escalation.test.mjs`.
 
 ## Evaluation
 
 Open Evaluation as admin to add a JSON suite and choose a product, saved draft or published revision. Each numbered case starts with only the selected product in focus. Add a synthetic message in text, an expected route (reply, review, urgent, order, hold, stop) and CS grading criteria. Optional fields include source, unit (selling unit ID), contains, ISO time, availability and requires. A nonempty requires marks a case blocked by an external dependency. No order, payment, notification or WhatsApp operation is executed.
 
 Offline runs are the default. Unresolved generation is marked Not run. Selecting Use model sends synthetic prompts, selected policy instructions and relevant store context to the configured provider, which can incur costs. Use only with authorization. Each run captures the suite, results and configuration fingerprint. Interrupted runs must be restarted. Staff can grade completed replies as OK, REVISI or SALAH. Automated route matches do not imply approval. The 80% CS target uses the first 30 items, requires all graded and zero SALAH. It is an advisory review indicator, not automatic publication. Run `node --test tests/evaluation.test.mjs` and `node tests/browser.mjs`.
+
+For direct Indonesian BPOM registration questions, publish a single standalone line such as `Terdaftar di BPOM TR123456789` in product knowledge (synthetic example). Verify the number before publishing. Explicit review rules take priority. Missing, ambiguous or unrecognized registration lines require staff review. Test with `node --test tests/escalation.test.mjs tests/agent.test.mjs tests/integration.test.mjs tests/recovery-clock.test.mjs`.
 
 Staff-only handoff notes are kept in the Inbox timeline and response history from the time this feature is enabled. The reason and priority are included in staff WhatsApp alerts. Use non-sensitive internal reason labels when configuring escalation rules. The customer does not receive these notes. Run `node --test tests/integration.test.mjs` to verify the alert and history.
 

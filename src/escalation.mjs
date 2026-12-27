@@ -1,6 +1,6 @@
 import { resolveCatalog, reply } from './core.mjs'
 import { decision } from './policy.mjs'
-import { curatedReply, item, clean } from './knowledge.mjs'
+import { approvedText, curatedReply, item, clean } from './knowledge.mjs'
 export function schedule(b) {
   const zone = clean(b.zone, 80)
   new Intl.DateTimeFormat('en', { timeZone: zone })
@@ -118,6 +118,59 @@ export function routing(state, c, text, at = Date.now()) {
     ack: hours?.[priority === 'urgent' ? 'urgent' : availability],
   }
 }
+// Only answer registration lookups. A registration number is not a certificate file.
+function registration(state, c, text) {
+  if (!/\bbpom(?:nya)?\b/i.test(text)) return
+  const { product } = resolveCatalog(state, c, text)
+  const question = text
+    .toLowerCase()
+    .replace(product?.name.toLowerCase() || '', '')
+    .replace(/[?.,!:-]/g, ' ')
+    .trim()
+  if (
+    !question
+      .split(/\s+/)
+      .every((word) =>
+        /^(apakah|apa|ada|sudah|udah|punya|terdaftar|di|sertifikat|sertifikasi|izin|edar|nomor|no|berapa|bpom|nya|produk|ini|kak|ya|ga|nggak|belum|untuk)(nya)?$/.test(
+          word,
+        ),
+      )
+  )
+    return
+  if (!product)
+    return { fixed: true, text: 'Nomor BPOM untuk produk yang mana, Kak?' }
+  const lines = approvedText(state, product)
+    .split(/\r?\n/)
+    .filter((line) => /\bbpom\b/i.test(line))
+  const match =
+    lines.length === 1 &&
+    lines[0]
+      .trim()
+      .match(
+        /^(?:terdaftar di |nomor |no\.? )?BPOM\s*[:\-]?\s*([a-z]{2,3}\s*\d{8,15})\.?$/i,
+      )
+  if (!match)
+    return {
+      human: true,
+      reason:
+        lines.length > 1
+          ? 'Ada beberapa baris BPOM dalam informasi produk. Periksa nomor yang berlaku.'
+          : lines.length
+            ? 'Format nomor BPOM tidak dikenali dalam informasi produk.'
+            : 'Nomor BPOM tidak tercantum dalam informasi produk.',
+    }
+  return {
+    fixed: true,
+    source: 'Published product knowledge',
+    text:
+      'Menurut informasi produk kami, nomor registrasi BPOM ' +
+      product.name +
+      ' adalah ' +
+      match[1] +
+      ', Kak.',
+  }
+}
+
 export async function evaluate(state, c, text, at = Date.now()) {
   const result = await reply(state, c, text)
   const d = decision(state, c, text)
@@ -147,6 +200,11 @@ export async function evaluate(state, c, text, at = Date.now()) {
   ) {
     const info = curatedReply(state, resolveCatalog(state, c, text), text)
     if (info) return info.human ? review(info.reason, info) : info
+    const registrationReply = registration(state, c, text)
+    if (registrationReply)
+      return registrationReply.human
+        ? review(registrationReply.reason)
+        : registrationReply
   }
   if (d.clarify) return { fixed: true, text: d.clarify }
   return result

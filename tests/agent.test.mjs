@@ -199,7 +199,24 @@ test('full facts, pack matching, real price, image selection and fact review', a
     ['small-photo', 'large-photo'],
   )
   assert.match(general.text, /Rp177.000/)
-  assert((await run('harga?', 'INFO:0', 'Rp1')).human)
+  assert.match((await run('harga?', 'INFO:0', 'Rp1')).reason, /filter harga/i)
+  assert.match((await run('info?', 'INFO:0', 'TR123456789')).reason, /5 digit/)
+  assert.match(
+    (await run('info?', 'INFO:0', 'HANDOFF')).reason,
+    /Draf jawaban produk: .*HANDOFF/,
+  )
+  assert.match(
+    (await run('info?', 'INFO:0', 'Detail', 'HANDOFF')).reason,
+    /Verifikasi jawaban produk: .*HANDOFF/,
+  )
+  assert.match(
+    (await run('info?', 'INFO:0', 'HANDOFF:MISSING_FACT')).reason,
+    /tidak ditemukan oleh model/,
+  )
+  assert.match(
+    (await run('info?', 'INFO:0', 'Detail', 'HANDOFF:UNSUPPORTED')).reason,
+    /Klaim tidak didukung/,
+  )
   assert((await run('harga?', 'INFO:0', 'Invented claim', 'HANDOFF')).human)
   assert((await run('info?', 'INFO:0', 'Approved facts. '.repeat(8))).human)
   p.units[1].stock = 0

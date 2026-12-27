@@ -217,6 +217,32 @@ function handoff(c, reason, route = routing(s, c, '')) {
     recordHandoff(c, detail, c.waiting.priority, 'Update')
   }
 }
+async function redirectToStaff(c, reason, route, draft = '') {
+  if (c.mode !== 'Autopilot' || !s.globalAutopilot) {
+    handoff(c, reason, route)
+    c.draft = draft
+    return
+  }
+  const notice =
+    'Saya teruskan pertanyaan Kakak ke tim CS agar dibantu langsung oleh staf.'
+  const ack = route.ack?.trim() || ''
+  const message = /teruskan|alihk|hubungkan|forward|transfer/i.test(ack)
+    ? ack
+    : [ack, notice].filter(Boolean).join(' ')
+  try {
+    await send(c, message, 'agent', undefined, undefined, {
+      acknowledgement: true,
+    })
+  } catch {
+    route = { ...route, protectedReview: true }
+    reason =
+      explainReview(reason) +
+      ' Pengiriman pemberitahuan ke pelanggan belum terkonfirmasi. Periksa WhatsApp sebelum mengirim ulang.'
+  }
+  handoff(c, reason, route)
+  c.draft = ''
+  save()
+}
 async function post(url, body, headers) {
   const r = await fetch(url, {
     method: 'POST',
@@ -236,8 +262,7 @@ async function send(
   role = 'agent',
   image,
   actor,
-  reminder = false,
-  batch,
+  { reminder = false, batch, acknowledgement = false } = {},
 ) {
   if (!text?.trim()) throw Error('Empty message')
   const photo =
@@ -246,6 +271,7 @@ async function send(
   pending.delete(c.id)
   const m = {
     role,
+    ...(acknowledgement ? { acknowledgement: true } : {}),
     actor: actor ? { id: actor.id, name: actor.name } : undefined,
     reminder,
     requestId: reminder ? crypto.randomUUID() : undefined,
@@ -305,11 +331,11 @@ async function send(
       m.status = 'Submitted'
     } catch (err) {
       if (err.rejected) m.status = 'Failed'
-      handoff(c, 'Check delivery before retrying')
+      if (!acknowledgement) handoff(c, 'Check delivery before retrying')
       throw Error(c.reason)
     }
   }
-  complete(c, m)
+  if (!acknowledgement) complete(c, m)
   if (role === 'staff') {
     c.reason = ''
     if (c.mode === 'Human' && c.recovery) afterStaff(c)
@@ -366,7 +392,11 @@ async function sendOptions(c, answer, ticket, index = 0) {
     messages.some((m) => m.unitId && !sellingUnit(product, m.unitId)?.stock)
   ) {
     pending.delete(c.id)
-    handoff(c, 'Stock changed. Check available options.')
+    await redirectToStaff(
+      c,
+      'Stock changed. Check available options.',
+      routing(s, c, ''),
+    )
     save()
     return
   }
@@ -527,7 +557,7 @@ async function incoming(c, text, received = Date.now()) {
               ? answer.reason || 'Review customer request'
               : 'AI draft · review before sending'
           if (answer.human) {
-            handoff(c, c.reason, route)
+            await redirectToStaff(c, c.reason, route, route.ack)
             if (
               auto &&
               answer.failed &&
@@ -539,7 +569,7 @@ async function incoming(c, text, received = Date.now()) {
             )
               c.recovery.retryAt = Date.now() + recovery.minute
           }
-          c.draft = answer.human ? routing(s, c, text).ack || '' : answer.text
+          if (!answer.human) c.draft = answer.text
           save()
         }),
       )
@@ -547,14 +577,14 @@ async function incoming(c, text, received = Date.now()) {
     return
   }
   if (result.human) {
-    handoff(
+    await redirectToStaff(
       c,
       result.reason || 'Review customer request',
-      result.priority ? result : route,
+      result.priority ? { ...route, ...result } : route,
+      result.text,
     )
     if (s.recoverySettings.strict && result.guardReview)
       c.recovery.confirm = true
-    c.draft = result.text
     return
   }
   if (result.cart) {
@@ -653,15 +683,10 @@ async function dispatch() {
       if (!batch.length) return
       for (const { o, kind } of batch) o.sent.push(kind)
       try {
-        await send(
-          c,
-          reminderText(s, batch),
-          'agent',
-          undefined,
-          undefined,
-          true,
+        await send(c, reminderText(s, batch), 'agent', undefined, undefined, {
+          reminder: true,
           batch,
-        )
+        })
       } catch {
         /* Delivery status and handoff were recorded by send. */
       } finally {
@@ -1091,7 +1116,10 @@ async function action(b, user) {
       const d = decision(state, client, b.text)
       const check = await evaluate(state, client, b.text)
       if (check.sensitive || check.fixed)
-        return { ...check, source: check.reason || 'Safety review' }
+        return {
+          ...check,
+          source: check.source || check.reason || 'Safety review',
+        }
       if (s.agent.autopilot && b.preview === 'auto') {
         const rules = check
         if (
@@ -1662,7 +1690,7 @@ function retryProvider(c, now) {
   const r = c.recovery
   const due = r.retryAt
   delete r.retryAt
-  const text = c.chat.at(-1)?.text
+  const text = c.chat.findLast((m) => m.role === 'customer')?.text
   if (
     now - due > recovery.minute ||
     !text ||

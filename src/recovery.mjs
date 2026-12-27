@@ -46,7 +46,9 @@ export function begin(c, reason, route = {}, at = Date.now()) {
   if (
     route.protectedReview ||
     route.priority === 'urgent' ||
-    risk.test(reason + ' ' + (c.chat.at(-1)?.text || ''))
+    risk.test(
+      reason + ' ' + (c.chat.findLast((m) => !m.acknowledgement)?.text || ''),
+    )
   )
     r.sensitive = true
   if (route.recovery === 'Confirm') r.confirm = true

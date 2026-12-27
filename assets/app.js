@@ -3155,7 +3155,7 @@ function hoursEditor(cfg) {
     end: '19:00',
   }
   return (
-    '<details><summary>CS business hours</summary><p>Jam layanan memengaruhi draf pengalihan untuk staf. Notifikasi tetap dikirim setiap saat. Masukkan tanggal libur secara manual.</p><form data-action="serviceHours">' +
+    '<details><summary>CS business hours</summary><p>Autopilot mengirim pemberitahuan pengalihan sesuai jam layanan sebelum memberi tahu staf. Copilot menyimpannya sebagai draf. Notifikasi tetap dikirim setiap saat. Masukkan tanggal libur secara manual.</p><form data-action="serviceHours">' +
     field('Time zone', 'zone', hours.zone) +
     '<div class="row">' +
     ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab']
@@ -3179,7 +3179,7 @@ function hoursEditor(cfg) {
     ['open', 'closed', 'urgent']
       .map(
         (k) =>
-          '<label>Staff draft · ' +
+          '<label>Handoff message · ' +
           k +
           '<textarea required maxlength="500" name="' +
           k +

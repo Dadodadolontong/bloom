@@ -116,7 +116,11 @@ test('scheduler escalates an unanswered chat and silently resumes only after res
     await idle()
     assert.equal((await state()).mode, 'Autopilot')
     const count = (await state()).chat.length
-    assert.equal(count, after.chat.length + 2)
+    assert.equal(count, after.chat.length + 3)
+    const turn = (await state()).chat.slice(after.chat.length)
+    assert.equal(turn[0].text, 'Halo')
+    assert.equal(turn[1].acknowledgement, true)
+    assert.equal(turn[2].acknowledgement, undefined)
     await tick(10)
     assert.equal((await state()).chat.length, count)
   } finally {

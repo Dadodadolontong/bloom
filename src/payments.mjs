@@ -105,3 +105,32 @@ export function reconcile(s, o, b, actor = 'Gateway', now = Date.now()) {
   audit(o, type, actor, reference, amount, now)
   if (o.restocked) o.audit.at(-1).restocked = o.restocked
 }
+
+export function simulateCheckout(s, o, event, now = Date.now()) {
+  if (!s.demo) throw Error('Demo only')
+  if (event === 'pay' || event === 'mismatch') {
+    return reconcile(
+      s,
+      o,
+      {
+        status: 'paid',
+        currency: 'IDR',
+        total: o.total + (event === 'mismatch' ? 1 : 0),
+        reference: o.id,
+      },
+      'Gateway',
+      now,
+    )
+  }
+  if (o.cancelled || o.paid) throw Error('Checkout unavailable')
+  if (event === 'decline') return audit(o, 'Declined', 'Demo', '', o.total, now)
+  if (event === 'expire' || event === 'cancel')
+    return closeCheckout(
+      s,
+      o,
+      event === 'expire' ? 'Expired' : 'Cancelled',
+      'Demo',
+      now,
+    )
+  throw Error('Unknown simulation')
+}

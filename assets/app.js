@@ -1499,7 +1499,11 @@ async function refresh() {
       root.innerHTML =
         '<article class="center"><h2>' +
         h(o.closed) +
-        '</h2><p>Request a new checkout link from the store.</p></article>'
+        '</h2><p>Request a new checkout link from the store.</p>' +
+        (o.review
+          ? 'Late payment awaiting review'
+          : btn('Simulate late payment', 'gateway:pay')) +
+        '</article>'
       return
     }
     root.innerHTML =
@@ -1511,10 +1515,18 @@ async function refresh() {
       o.q +
       '</h1><h2>' +
       money(o.total) +
-      '</h2><hr>' +
+      '</h2><p>Expires ' +
+      h(new Date(o.expiresAt).toLocaleString()) +
+      '</p><hr>' +
       (o.paid
-        ? 'Demo payment confirmed'
-        : btn('Simulate payment', 'pay', 'primary')) +
+        ? (o.refunded ? 'Demo payment refunded' : 'Demo payment confirmed') +
+          btn('Replay payment', 'gateway:pay')
+        : (o.declined ? '<p>Payment declined. Try again.</p>' : '') +
+          btn('Simulate payment', 'gateway:pay', 'primary') +
+          btn('Decline', 'gateway:decline') +
+          btn('Wrong total', 'gateway:mismatch') +
+          btn('Expire', 'gateway:expire') +
+          btn('Cancel', 'gateway:cancel')) +
       '</article>'
     return
   }
@@ -1816,7 +1828,7 @@ document.onclick = (e) => {
     } else if (a === 'chat') {
       page = 'Inbox'
       id = v
-    } else if (a === 'pay') await api('public', { id, pay: true })
+    } else if (a === 'gateway') await api('public', { id, event: v })
     else {
       await action({ action: a, mode: v, order: v, k: Number(v) })
       dialog.close()

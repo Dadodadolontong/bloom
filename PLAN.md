@@ -32,6 +32,36 @@ Compare proactive reminders with a randomly selected group of eligible customers
 
 Defer a full deal pipeline, bulk campaigns and multi-business administration. Start with one shared number as a pilot assumption.
 
+## Iteration 3 — Rehearse a complete repeat purchase
+
+Checkout, payment and logistics providers are still being selected. Use local dummy providers and synthetic customers throughout this iteration. Keep live integrations, credentials, real shipments and customer outreach out of scope. Provider selection does not block this work.
+
+The current demo already creates a local checkout link, simulates successful payment and lets staff mark an order fulfilled. Extend that flow in three steps. Keep the existing one-product checkout.
+
+### 1. Exercise checkout and payment failures
+
+- Reuse the local checkout page. Show the agreed unit, quantity, IDR total and expiry. Let testers cancel, expire or replace a link and simulate a declined payment followed by a retry.
+- Route simulated payment events through the same order and transaction checks as verified provider events. Support replay, late payment, mismatched totals, partial refunds and full refunds. Keep simulated actions confined to the demo database and visibly labelled.
+- **Pass when** a decline leaves the order unpaid, replay creates one sale, mismatches and late payments cannot silently mark an order paid, and cancellation or expiry releases the reservation exactly once. Replaying a refund must leave revenue and stock unchanged.
+
+### 2. Add simulated logistics to Orders and Inbox
+
+- Create a dummy shipment for a paid order with a synthetic tracking reference. Show a dated history for packed, shipped, delivered, failed delivery, retry and return. Keep shipment status separate from payment status.
+- For the rehearsal, treat confirmed delivery as fulfillment. Reuse the existing fulfillment calculation and preserve historical dates. Block duplicate or stale events from restarting the cycle. Route failures and returns to staff and hold affected reminders until resolved. A return alone must never issue a refund.
+- **Pass when** an unpaid order cannot ship, a failed delivery creates one actionable staff alert, and successful retry starts exactly one replenishment cycle. A returned order stays out of automated replenishment pending review.
+
+### 3. Rehearse the sale and verify reporting
+
+- Use a controllable demo clock to exercise a first purchase, delivery, due reminder, price objection, confirmed reorder and second payment. Include a control buyer, snooze, opt-out and staff takeover. Require explicit staff release in this rehearsal per the first-release plan. Verify that recovery timers cannot override a human lock.
+- Run the same synthetic cohort through the pilot report. With two mature buyers per group, one treatment buyer repeating for IDR 120,000 and no control repeats, expect 50% versus 0% repeat rate and IDR 60,000 versus IDR 0 repeat revenue per buyer. Replay the payment, then fully refund it and verify both groups return to zero. Keep these results separate from business performance.
+- Grade 30 synthetic sales conversations using the existing evaluation workflow. Target at least 24 OK and zero SALAH. Record failed cases and add regression tests for corrections.
+
+### Exit criteria
+
+Run `npm test`, `npm run lint`, `npm run browser` and `node tests/staff-browser.mjs`. Include a browser walkthrough from checkout through delivery and repeat payment, plus tests proving dummy controls are unavailable in live mode. Document demo setup, reset and expected results in README.md. Record the event fields, status mappings and replay rules future providers must support.
+
+After provider selection, validate each adapter in staging against the same scenarios. Confirm the fulfillment milestone, outreach settings, measurement window and baseline before enrolling real buyers.
+
 ## Engineering notes
 
 Proposed stack is Next.js, TypeScript, PostgreSQL and Prisma with a background worker. Keep Evolution and checkout credentials server-side. Verify webhook authenticity, deduplicate events and reconcile uncertain sends before retrying. Restrict staff access by role and audit handoffs. Use synthetic records in tests and examples.

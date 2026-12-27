@@ -242,3 +242,7 @@ For eligible new handoffs, a delivered staff reply starts a 30-minute inactivity
 Response times tracks completed handoff duration, automatic recovery, overdue and unresolved chats, repeat escalation within 24 hours and paid conversions within seven days before the next handoff. History starts with tracked handoffs.
 
 Run focused tests with `node --test tests/recovery.test.mjs tests/recovery-clock.test.mjs tests/integration.test.mjs`. The accelerated scheduler and provider tests use synthetic data and simulated endpoints.
+
+### Dummy checkout rehearsal
+
+Use the standalone demo with synthetic buyers. In checkout try Decline then Simulate payment and Replay payment. Wrong total must fail. On a separate link choose Expire or Cancel and use Orders → Replace link, or simulate late payment to trigger review. In Orders use Record refund with a unique reference per incremental amount. Retry the same reference and amount to verify idempotence. Run `node --test tests/automation.test.mjs`.

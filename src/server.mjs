@@ -15,7 +15,13 @@ import {
   settings,
   stages,
 } from './automation.mjs'
-import { reconcile, reserve, expire, closeCheckout } from './payments.mjs'
+import {
+  simulateCheckout,
+  reconcile,
+  reserve,
+  expire,
+  closeCheckout,
+} from './payments.mjs'
 import { startPilot, closePilot } from './pilot.mjs'
 import { backup, dailyBackup } from './backup.mjs'
 import { saveBrand, factTypes, importPages, updateFact } from './knowledge.mjs'
@@ -1250,13 +1256,14 @@ createServer(async (req, res) => {
         if (path === '/public' && demo) {
           const o = s.orders.find((x) => x.id === b.id)
           if (!o) throw Error('Checkout unavailable')
-          if (o.cancelled && !b.pay)
-            return out({ closed: o.closed || 'Cancelled' })
-          if (o.cancelled) throw Error('Checkout unavailable')
-          if (b.pay)
-            reconcile(s, o, { total: o.total, currency: 'IDR', status: 'paid' })
+          if (b.event || b.pay) simulateCheckout(s, o, b.event || 'pay')
+          if (o.cancelled)
+            return out({ closed: o.closed || 'Cancelled', review: !!o.review })
           return out({
             name: orderName(o),
+            expiresAt: o.expiresAt,
+            declined: o.audit?.at(-1)?.type === 'Declined',
+            refunded: o.refunded,
             total: o.total,
             q: o.q,
             paid: o.paid,

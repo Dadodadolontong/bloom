@@ -12,6 +12,7 @@ import {
 } from '../src/core.mjs'
 import { defaults, settings, blocked, channel } from '../src/automation.mjs'
 import {
+  simulateCheckout,
   reserve,
   expire,
   reconcile,
@@ -191,4 +192,34 @@ test('fulfilled refunds restock only when returned and legacy live links require
   assert.deepEqual(preview(s, c, start + 40 * day), [])
   closeCheckout(s, o, 'Cancelled', 'admin')
   assert.throws(() => closeCheckout(s, o, 'Cancelled', 'admin'))
+})
+
+test('demo declines retry safely and closed links hold late payments', () => {
+  const { s, o, unit } = fixture(false)
+  const run = (event) => simulateCheckout(s, o, event, start)
+  run('decline')
+  assert.throws(() => run('mismatch'), /Invalid payment/)
+  assert.ok(!o.paid)
+  run('pay')
+  run('pay')
+  assert.equal(o.audit.filter((x) => x.type === 'Payment').length, 1)
+  const stock = unit.stock
+  const refund = {
+    status: 'refund',
+    total: o.total,
+    currency: 'IDR',
+    amount: o.total,
+    reference: 'full',
+  }
+  reconcile(s, o, refund)
+  reconcile(s, o, refund)
+  assert.equal(unit.stock, stock + 1)
+  for (const event of ['cancel', 'expire']) {
+    const f = fixture(false)
+    simulateCheckout(f.s, f.o, event)
+    simulateCheckout(f.s, f.o, 'pay')
+    assert.ok(f.o.review && !f.o.paid)
+  }
+  s.demo = false
+  assert.throws(() => run('pay'), /Demo only/)
 })

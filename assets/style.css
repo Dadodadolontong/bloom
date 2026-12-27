@@ -1019,3 +1019,23 @@ dialog form[data-action='suite'] {
   max-height: 72vh;
   overflow: auto;
 }
+
+.cs-note {
+  border-left: 3px solid #dc9118;
+  background: #fff6e1;
+  color: #724607;
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.cs-note small {
+  font-weight: 600;
+  color: inherit;
+}
+
+.recovery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}

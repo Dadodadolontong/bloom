@@ -19,6 +19,7 @@ export function complete(c, m, at = Date.now()) {
     m.response = {
       since: w.since,
       assigned: w.assigned,
+      ...(w.reason ? { reason: w.reason } : {}),
       ...(w.priority ? { priority: w.priority } : {}),
       at,
       count: w.count,

@@ -680,13 +680,15 @@ function inbox() {
     (!s.globalAutopilot
       ? 'Global Autopilot is off. Automatic replies and reminders are paused.'
       : c.mode === 'Human'
-        ? 'Automatic replies paused. Select Autopilot to resume for new messages.'
+        ? 'Automatic replies paused.'
         : c.mode === 'Copilot'
           ? 'Drafts only. Select Autopilot to send automatic replies.'
           : s.agent.autopilot
             ? 'AI auto-replies enabled.'
             : 'Local auto-replies enabled.') +
-    '</p><p>' +
+    '</p>' +
+    recoveryPanel(c) +
+    '<p>' +
     (s.products.some((p) => p.units.some((u) => u.stock > 0))
       ? ''
       : 'No in-stock products. Add products for prices and recommendations. ') +
@@ -716,8 +718,21 @@ function inbox() {
     (c.waiting
       ? 'Waiting ' + duration(Date.now() - c.waiting.since) + ' · '
       : '') +
-    (s.generating.includes(c.id) ? 'Preparing a draft…' : h(c.reason)) +
-    '</b><div class="chat">' +
+    (s.generating.includes(c.id)
+      ? 'Preparing a draft…'
+      : c.waiting?.reason
+        ? ''
+        : h(c.reason)) +
+    '</b>' +
+    (c.waiting?.reason && !s.recoveryStatus?.[c.id]
+      ? '<div class="cs-note"><b>Menunggu CS · ' +
+        h(c.waiting.priority) +
+        '</b><br>' +
+        h(c.waiting.reason) +
+        '</div>'
+      : '') +
+    '<div class="chat">' +
+    notesAt(c, 0) +
     c.chat
       .map(
         (m, i) =>
@@ -752,7 +767,8 @@ function inbox() {
               x +
               '</a>',
           ) +
-          '</div>',
+          '</div>' +
+          notesAt(c, i + 1),
       )
       .join('') +
     '</div><form data-action="send" class="row"><textarea class="grow" name="text" placeholder="Write a reply" required>' +
@@ -1349,7 +1365,7 @@ function content() {
     case 'Automations':
       return automationPage()
     case 'AI Agent':
-      return policyPanel() + agentScreen()
+      return recoverySettingsPanel() + policyPanel() + agentScreen()
     default:
       return (
         '<article class="stack"><div class="row"><h2>Global Autopilot</h2><button type="button" role="switch" aria-label="Global Autopilot" aria-checked="' +
@@ -1650,7 +1666,7 @@ document.onclick = (e) => {
         return alert(
           result.checkout
             ? 'Review the cart and use Create checkout.'
-            : 'Human review required.',
+            : result.reason || 'Human review required.',
         )
       document.querySelector('[data-action=send] textarea').value = result.text
       return
@@ -2101,6 +2117,7 @@ function itemPolicy(p) {
   const local = (policy) => [
     policy.productGuards?.[p.id],
     policy.rules.filter((r) => r.scope === p.id),
+    policy.escalations?.filter((r) => r.scope === p.id),
   ]
   const [g, rules] = local(draft)
   const changed =
@@ -2467,6 +2484,7 @@ function performancePage() {
         'Messages',
         'Total wait',
         'CS wait',
+        'Alasan',
         'WhatsApp alerts',
         '',
       ],
@@ -2478,6 +2496,7 @@ function performancePage() {
           w.count,
           duration(now - w.since),
           w.assigned ? duration(now - w.assigned) : '—',
+          h(w.reason || '—'),
           w.event
             ? h(
                 w.notifications
@@ -2489,7 +2508,9 @@ function performancePage() {
         ]
       }),
     ) +
-    '</article><article><h2>First response performance</h2><p>Customer wait starts at the first unanswered message. Staff time starts at handoff, or at the first message for direct replies. P90 is the time within which 90% of replies were sent.</p>' +
+    '</article>' +
+    recoveryReport() +
+    '<article><h2>First response performance</h2><p>Customer wait starts at the first unanswered message. Staff time starts at handoff, or at the first message for direct replies. P90 is the time within which 90% of replies were sent.</p>' +
     table(
       [
         'Responder',
@@ -2510,6 +2531,7 @@ function performancePage() {
         'Messages',
         'First inbound',
         'CS handoff',
+        'Alasan',
         'Customer wait',
         'Agent time',
         '',
@@ -2523,6 +2545,7 @@ function performancePage() {
           x.count,
           h(new Date(x.since).toLocaleString()),
           x.assigned ? h(new Date(x.assigned).toLocaleString()) : '—',
+          h(x.reason || '—'),
           duration(x.elapsed),
           duration(x.handling),
           btn('Open', 'chat:' + x.customer.id),
@@ -2846,6 +2869,17 @@ function escalationEditor(scope) {
           h(r.phrases) +
           '</textarea></label><label>Priority' +
           choices('priority', ['normal', 'high', 'urgent'], r.priority) +
+          '</label><label>Recovery' +
+          choices(
+            'recovery',
+            [
+              ['Inherit', 'Use global settings'],
+              ['Idle', 'Inactivity only'],
+              ['Confirm', 'Staff must confirm resolution'],
+              ['Lock', 'Lock to human'],
+            ],
+            r.recovery,
+          ) +
           '</label>' +
           (r.id
             ? '<label><input type="checkbox" name="remove"> Remove rule</label>'
@@ -3028,5 +3062,152 @@ function evaluations() {
       )
       .join('') +
     '</article>'
+  )
+}
+
+function notesAt(c, after) {
+  return (c.handoffs || [])
+    .filter((note) => note.after === after)
+    .map(
+      (note) =>
+        '<div class="cs-note"><small>Khusus staf · ' +
+        h(note.kind === 'Handoff' ? 'Dialihkan ke CS' : 'Pembaruan CS') +
+        ' · ' +
+        h(note.priority) +
+        ' · ' +
+        h(new Date(note.at).toLocaleString()) +
+        '</small><br>' +
+        h(note.reason) +
+        '</div>',
+    )
+    .join('')
+}
+
+function recoverySettingsPanel() {
+  const cfg = s.recoverySettings
+  if (!cfg) return ''
+  const toggles = {
+    enabled: 'Automatic recovery',
+    intent: 'Resume on a new purchase inquiry after resolution',
+    assess: 'Assess resolution with the connected model',
+    strict: 'Require staff confirmation for additional sensitive reviews',
+    retry: 'Retry an unanswered model failure once after one minute',
+    notify: 'Notify CS on automatic recovery',
+    summary: 'Carry recent staff answers and promises into AI context',
+  }
+  const times = {
+    idle: 'Staff inactivity',
+    closure: 'Customer confirmed resolution',
+    remind: 'Remind CS',
+    escalate: 'Escalate to supervisor',
+  }
+  return (
+    '<article><details><summary>Human Handoff &amp; Recovery · ' +
+    (cfg.enabled ? 'On' : 'Off') +
+    '</summary><form data-action="recoverySettings"><p>Live settings · Applies immediately. Unanswered messages stay with CS. Medical concerns, complaints and urgent cases always require confirmation.</p><div class="recovery-grid">' +
+    Object.entries(times)
+      .map(
+        ([k, label]) =>
+          '<label>' +
+          label +
+          ' (minutes)<input required type="number" min="1" max="10080" name="' +
+          k +
+          '" value="' +
+          cfg[k] +
+          '"></label>',
+      )
+      .join('') +
+    '</div><label>Supervisor for overdue chats' +
+    choices(
+      'supervisor',
+      [
+        ['', 'Inbox only'],
+        ...s.team
+          .filter((u) => u.enabled && u.alerts)
+          .map((u) => [u.id, u.name]),
+      ],
+      cfg.supervisor,
+    ) +
+    '</label><p>Enable staff WhatsApp alerts in Settings to list a supervisor. Staff reminders continue while Autopilot is paused.</p>' +
+    Object.entries(toggles)
+      .map(
+        ([k, label]) =>
+          '<label class="row"><input type="checkbox" name="' +
+          k +
+          '" ' +
+          (cfg[k] ? 'checked' : '') +
+          '>' +
+          label +
+          '</label>',
+      )
+      .join('') +
+    '<p>Assessment shares recent conversation excerpts and the reason with your configured AI provider. Inconclusive assessments stay with CS. Recovery itself sends no greeting.</p><button class="primary">Save recovery settings</button></form></details></article>'
+  )
+}
+function recoveryPanel(c) {
+  const st = s.recoveryStatus?.[c.id]
+  if (!st) return ''
+  const r = c.recovery
+  const control = (label, key) => btn(label, 'recoveryControl:' + key)
+  return (
+    '<div class="cs-note"><b>' +
+    h(st.label) +
+    (st.due ? ' · Autopilot in ' + st.minutes + ' min' : '') +
+    '</b><p>' +
+    h(c.waiting?.reason || r?.reason || c.reason) +
+    (c.waiting?.priority ? ' · ' + h(c.waiting.priority) : '') +
+    '</p>' +
+    (r?.staff
+      ? 'Last staff reply · ' + h(new Date(r.staff).toLocaleString()) + '<br>'
+      : '') +
+    (c.waiting?.supervised
+      ? 'Supervisor escalation active'
+      : c.waiting?.reminded
+        ? 'CS reminder issued'
+        : '') +
+    '<div class="row">' +
+    (r?.lock
+      ? control('Unlock', 'unlock')
+      : (c.waiting?.count
+          ? ''
+          : control(
+              st.due ? 'Resume now' : 'Confirm resolved & resume',
+              'resolve',
+            )) +
+        (st.due ? control('Extend 30 min', 'extend') : '') +
+        control('Lock to human', 'lock')) +
+    '</div></div>'
+  )
+}
+function recoveryReport() {
+  const m = s.recoveryStats
+  if (!m) return ''
+  const rate = (n, total) =>
+    total
+      ? n + ' / ' + total + ' (' + Math.round((100 * n) / total) + '%)'
+      : '—'
+  return (
+    '<article><h2>Handoff recovery</h2>' +
+    table(
+      ['Metric', 'Result'],
+      [
+        [
+          'Average time in Human mode',
+          m.total ? duration(m.elapsed / m.total) : '—',
+        ],
+        ['Automatic recoveries', rate(m.auto, m.total)],
+        ['Overdue chats', m.overdue],
+        ['Unresolved handoffs', m.active],
+        [
+          'Returned to staff within 24h of auto-recovery',
+          rate(m.again, m.auto),
+        ],
+        [
+          'Paid orders placed within 7 days of handoff closure',
+          rate(m.sales, m.total),
+        ],
+      ],
+    ) +
+    '<p>Rates count closed handoffs. Sales count once per handoff, until the next escalation.</p></article>'
   )
 }

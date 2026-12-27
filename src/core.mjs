@@ -338,6 +338,9 @@ export async function reply(s, c, text) {
     return {
       human: true,
       sensitive: true,
+      protectedReview: true,
+      reason:
+        'Pertanyaan kesehatan atau keamanan penggunaan. Jangan memberi saran medis pribadi.',
       text: 'Please consult a qualified healthcare professional. Our team will follow up.',
     }
   if (
@@ -345,7 +348,21 @@ export async function reply(s, c, text) {
       t,
     )
   )
-    return { human: true, sensitive: true, text: 'I’ll pass this to our team.' }
+    return {
+      human: true,
+      sensitive: true,
+      protectedReview:
+        /complaint|refund|angry|kecewa|problem|damaged|komplain|rusak|keluhan/.test(
+          t,
+        ),
+      reason:
+        /complaint|refund|angry|kecewa|problem|damaged|komplain|rusak|keluhan/.test(
+          t,
+        )
+          ? 'Keluhan pelanggan atau permintaan pengembalian. Periksa detail pesanan.'
+          : 'Pelanggan meminta berbicara dengan staf.',
+      text: 'I’ll pass this to our team.',
+    }
   if (/later|snooze|nanti/.test(t))
     return { pause: true, text: 'Reminders paused for 7 days.' }
   const needsReview = (g) =>
@@ -357,6 +374,7 @@ export async function reply(s, c, text) {
         .split(/[,\n]/)
         .some((v) => v.trim() && t.includes(v.trim())))
   const review = (g) => ({
+    guardReview: true,
     human: true,
     sensitive: true,
     text: '',
@@ -497,6 +515,7 @@ export async function reply(s, c, text) {
     return {
       human: true,
       unavailable: true,
+      reason: 'Harga atau stok kemasan tidak tersedia. Periksa katalog.',
       text:
         item.name + ' · ' + unit.label + ' is unavailable. Our team can help.',
     }
@@ -508,6 +527,8 @@ export async function reply(s, c, text) {
     return {
       human: true,
       unavailable: true,
+      reason:
+        'Jumlah pesanan melebihi stok atau tidak valid. Konfirmasi jumlah dengan pelanggan.',
       text: 'Our team will check that quantity.',
     }
   if (confirming && c.cart.price === unit.price)

@@ -176,6 +176,12 @@ try {
   await master.click()
   await page.locator('[role=switch][aria-checked=true]').waitFor()
   await click('AI Agent')
+  await page.getByText(/Human Handoff & Recovery/).click()
+  await page.locator('[data-action=recoverySettings] [name=idle]').fill('42')
+  await click('Save recovery settings')
+  await page
+    .locator('[data-action=recoverySettings] [name=idle][value="42"]')
+    .waitFor({ state: 'attached' })
   await page.getByText('Guardrails and escalation', { exact: true }).click()
   await page.locator('[name=topics]').fill('synthetic topic')
   await click('Save guardrails draft')
@@ -271,16 +277,37 @@ try {
   await page.locator('[data-do="mode:Autopilot"].active').waitFor()
   await click('Take over')
   await page.locator('[data-do="mode:Human"].active').waitFor()
-  await simulate('Test waiting queue')
+  await simulate('Test waiting queue admin BPOM')
   await page
     .locator('.bubble')
     .filter({ hasText: 'Test waiting queue' })
     .waitFor()
   await page.locator('#cs-banner .cs-wait').waitFor()
+  await page
+    .locator('.chat .cs-note')
+    .filter({ hasText: 'Pertanyaan sertifikasi BPOM' })
+    .first()
+    .waitFor()
+  assert.ok(
+    !(await page.locator('[data-action=send] textarea').inputValue()).includes(
+      'Pertanyaan sertifikasi',
+    ),
+  )
   await page.locator('[data-action=send] textarea').fill('Reply from test')
   await click('Send')
   await page.locator('#cs-banner .cs-wait').waitFor({ state: 'hidden' })
+  await page
+    .locator('.chat .cs-note')
+    .filter({ hasText: 'Pertanyaan sertifikasi BPOM' })
+    .first()
+    .waitFor()
+  await click('Lock to human')
+  await page.getByText('Locked to human', { exact: true }).waitFor()
+  await click('Unlock')
+  await page.locator('[data-do="recoveryControl:resolve"]').click()
+  await page.locator('[data-do="mode:Autopilot"].active').waitFor()
   await click('Response times')
+  await page.getByText('Handoff recovery').waitFor()
   await page.getByText('Human team').waitFor()
   await page.getByText('Reply history').waitFor()
   await click('Products')

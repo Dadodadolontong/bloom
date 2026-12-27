@@ -1,5 +1,9 @@
+import * as recovery from './recovery.mjs'
+import { assessResolution, staffSummary } from './agent.mjs'
 import { saveSuite, createRun, executeRun, score } from './evaluation.mjs'
 import {
+  explainReview,
+  recordHandoff,
   evaluate,
   schedule,
   saveEscalation,
@@ -98,6 +102,12 @@ const outreach = {
 }
 const keys = keyStore(db, e.ADMIN_PASSWORD)
 s.globalAutopilot ??= true
+s.recoverySettings = { ...recovery.defaults, ...s.recoverySettings }
+for (const c of s.customers)
+  if (c.recovery?.checking) {
+    delete c.recovery.checking
+    c.recovery.uncertain = true
+  }
 s.policy ??= structuredClone(defaults)
 s.policyDraft ??= structuredClone(s.policy)
 for (const p of [s.policy, s.policyDraft]) p.rules ??= []
@@ -117,10 +127,18 @@ for (const run of s.runs)
 const pending = new Map()
 save()
 const team = teamStore(db, e.ADMIN_PASSWORD)
-function notifyCS(c, kind, route = routing(s, c, '')) {
+function notifyCS(c, kind, route = routing(s, c, ''), reason) {
   const w = escalate(c, kind)
-  if (!w.priority || rank[route.priority || 'normal'] >= rank[w.priority])
-    w.priority = route.priority || 'normal'
+  const priority = route.priority || 'normal'
+  const previous = w.reason
+  if (!w.priority || rank[priority] >= rank[w.priority]) {
+    w.priority = priority
+    if (reason) w.reason = reason
+  }
+  w.reason ||= 'Pesan baru dalam mode Human. Balas langsung melalui Inbox.'
+  if (kind === 'Handoff' || (reason && previous !== w.reason))
+    recordHandoff(c, w.reason, w.priority, kind)
+  c.reason = w.reason
   w.availability = route.availability
   const recipients = team
     .list()
@@ -144,6 +162,8 @@ function notifyCS(c, kind, route = routing(s, c, '')) {
         (kind === 'Message'
           ? 'Pesan baru untuk staf'
           : 'Percakapan dialihkan ke staf') +
+        '\nAlasan: ' +
+        w.reason.replace(/\s+/g, ' ').slice(0, 450) +
         '\nMohon segera tanggapi di Bloom.\n' +
         link,
     }
@@ -171,9 +191,19 @@ function notifyCS(c, kind, route = routing(s, c, '')) {
 function handoff(c, reason, route = routing(s, c, '')) {
   pending.delete(c.id)
   const already = c.mode === 'Human' && c.waiting?.event
+  const from = c.mode
   c.mode = 'Human'
-  c.reason = reason
-  if (!already) notifyCS(c, 'Handoff', route)
+  const detail = explainReview(
+    reason,
+    c.chat.findLast((m) => m.role === 'customer')?.text,
+  )
+  const r = recovery.begin(c, detail, route)
+  if (from === 'Copilot') r.manualOnly = true
+  if (!already) notifyCS(c, 'Handoff', route, detail)
+  else {
+    c.reason = detail
+    recordHandoff(c, detail, c.waiting.priority, 'Update')
+  }
 }
 async function post(url, body, headers) {
   const r = await fetch(url, {
@@ -268,7 +298,10 @@ async function send(
     }
   }
   complete(c, m)
-  if (role === 'staff') c.reason = ''
+  if (role === 'staff') {
+    c.reason = ''
+    if (c.mode === 'Human' && c.recovery) afterStaff(c)
+  }
 }
 async function checkout(c, p, q, unitId) {
   if (!demo && (!e.CHECKOUT_URL || !e.CHECKOUT_KEY))
@@ -339,11 +372,32 @@ async function sendOptions(c, answer, ticket, index = 0) {
   }
 }
 async function incoming(c, text, received = Date.now()) {
-  receive(c, received)
   pending.delete(c.id)
   c.chat.push({ role: 'customer', text, at: received })
   const result = await evaluate(s, c, text, received)
   const d = decision(s, c, text)
+  const route = routing(s, c, text, received)
+  if (c.mode === 'Human') {
+    if (!c.recovery)
+      recovery.begin(c, c.reason || 'Existing handoff', { recovery: 'Confirm' })
+    const turn = recovery.customerTurn(
+      c,
+      s.recoverySettings,
+      route,
+      result,
+      text,
+      resolveCatalog(s, c, text).named.length,
+      s.globalAutopilot,
+      received,
+    )
+    if (turn === 'closed') return
+    if (turn === 'resume')
+      resume(
+        c,
+        'Pelanggan memulai permintaan pembelian baru setelah masalah selesai.',
+      )
+  }
+  receive(c, received)
   if (result.stop) {
     c.consent = false
     ;(c.consentHistory ??= []).push({
@@ -354,12 +408,18 @@ async function incoming(c, text, received = Date.now()) {
   }
   if (result.pause) c.pause = Date.now() + 7 * day
   if (c.mode === 'Human') {
-    const route = routing(s, c, text, received)
     if (route.priority === 'urgent') {
       c.reason = route.reason
       c.draft = route.ack || ''
     }
-    return notifyCS(c, 'Message', route)
+    const reason =
+      route.reason || (result.sensitive ? result.reason : undefined)
+    return notifyCS(
+      c,
+      'Message',
+      route,
+      reason ? explainReview(reason, text) : undefined,
+    )
   }
   const auto = c.mode === 'Autopilot'
   if (auto && !s.globalAutopilot && !result.sensitive) return
@@ -452,7 +512,19 @@ async function incoming(c, text, received = Date.now()) {
             : answer.human
               ? answer.reason || 'Review customer request'
               : 'AI draft · review before sending'
-          if (answer.human) handoff(c, c.reason)
+          if (answer.human) {
+            handoff(c, c.reason, route)
+            if (
+              auto &&
+              answer.failed &&
+              s.recoverySettings.retry &&
+              s.recoverySettings.enabled &&
+              !c.recovery.sensitive &&
+              !c.recovery.confirm &&
+              !c.recovery.lock
+            )
+              c.recovery.retryAt = Date.now() + recovery.minute
+          }
           c.draft = answer.human ? routing(s, c, text).ack || '' : answer.text
           save()
         }),
@@ -464,8 +536,10 @@ async function incoming(c, text, received = Date.now()) {
     handoff(
       c,
       result.reason || 'Review customer request',
-      result.priority ? result : undefined,
+      result.priority ? result : route,
     )
+    if (s.recoverySettings.strict && result.guardReview)
+      c.recovery.confirm = true
     c.draft = result.text
     return
   }
@@ -586,6 +660,8 @@ function audit(user, b, status) {
   if (
     ![
       'backup',
+      'recoverySettings',
+      'recoveryControl',
       'complaint',
       'closePilot',
       'startPilot',
@@ -642,6 +718,7 @@ async function action(b, user) {
     user.role !== 'admin' &&
     ![
       'mode',
+      'recoveryControl',
       'consent',
       'send',
       'checkout',
@@ -662,6 +739,7 @@ async function action(b, user) {
       if (!Number.isSafeInteger(b.k) || m?.role !== 'customer')
         throw Error('Select an inbound message')
       m.complaint = !m.complaint
+      if (m.complaint && c.recovery) c.recovery.sensitive = true
       return
     }
     case 'startPilot':
@@ -723,7 +801,9 @@ async function action(b, user) {
       s.globalAutopilot = b.enabled
       if (!b.enabled) {
         for (const chat of s.customers) {
-          if (chat.mode === 'Autopilot') pending.delete(chat.id)
+          if (chat.mode === 'Autopilot' || chat.mode === 'Human')
+            pending.delete(chat.id)
+          if (chat.recovery) delete chat.recovery.retryAt
         }
       }
       break
@@ -746,14 +826,67 @@ async function action(b, user) {
           db.prepare('DELETE FROM unit_images WHERE id=?').run(u.image)
       break
     }
+    case 'recoverySettings':
+      s.recoverySettings = recovery.settings(b, team.list())
+      if (!s.recoverySettings.retry || !s.recoverySettings.enabled)
+        for (const chat of s.customers)
+          if (chat.recovery) delete chat.recovery.retryAt
+      break
+    case 'recoveryControl': {
+      if (c?.mode !== 'Human') throw Error('Refresh the conversation')
+      const r =
+        c.recovery ||
+        recovery.begin(c, c.reason || 'Existing handoff', {
+          recovery: 'Confirm',
+        })
+      if (b.mode === 'lock') {
+        pending.delete(c.id)
+        r.lock = true
+        delete r.retryAt
+      } else if (b.mode === 'unlock') r.lock = false
+      else if (b.mode === 'extend') {
+        r.extension = (r.extension || 0) + 30 * recovery.minute
+        delete r.retryAt
+      } else if (b.mode === 'resolve') {
+        if (r.lock) throw Error('Unlock first')
+        if (c.waiting?.count) throw Error('Reply to the waiting customer first')
+        recovery.finish(
+          c,
+          false,
+          user.name + ' confirmed resolution and resumed Autopilot.',
+        )
+        break
+      } else throw Error('Unknown control')
+      recordHandoff(c, user.name + ' · ' + b.mode, 'normal', 'Control')
+      break
+    }
     case 'mode':
+      if (c.mode === 'Human' && b.mode !== 'Human') {
+        if (c.recovery?.lock) throw Error('Unlock first')
+        if (c.recovery?.sensitive || c.recovery?.confirm)
+          throw Error('Confirm resolution in the handoff panel first')
+        if (['Autopilot', 'Copilot'].includes(b.mode))
+          recovery.finish(
+            c,
+            false,
+            user.name + ' · ' + b.mode,
+            Date.now(),
+            b.mode,
+          )
+      }
       pending.delete(c.id)
       if (!['Human', 'Autopilot', 'Copilot'].includes(b.mode))
         throw Error('Unknown mode')
-      if (b.mode === 'Human' && c.mode !== 'Human' && c.waiting)
-        notifyCS(c, 'Handoff')
+      if (b.mode === 'Human' && c.mode !== 'Human') {
+        const reason =
+          'Percakapan diambil alih secara manual oleh ' + user.name + '.'
+        const r = recovery.begin(c, reason)
+        if (c.mode === 'Copilot') r.manualOnly = true
+        if (c.waiting) notifyCS(c, 'Handoff', undefined, reason)
+        else recordHandoff(c, reason, 'normal', 'Handoff')
+      }
       c.mode = b.mode
-      c.reason = ''
+      c.reason = b.mode === 'Human' ? c.waiting?.reason || '' : ''
       c.draft = ''
       s.log.push({ id: c.id, mode: c.mode, at: Date.now() })
       break
@@ -913,7 +1046,7 @@ async function action(b, user) {
       if (!text) throw Error('No customer message yet')
       const check = await evaluate(s, c, text)
       if (check.fixed) return check
-      if (check.sensitive) throw Error(check.reason || 'Human review required')
+      if (check.sensitive) throw Error(explainReview(check.reason, text))
       return await draft(
         { ...s, decision: decision(s, c, text) },
         c,
@@ -953,6 +1086,11 @@ function serial(fn) {
   queue = task.catch(() => {})
   return task
 }
+setInterval(
+  () =>
+    serial(tickRecovery).catch(() => console.error('Recovery check failed')),
+  15000,
+)
 setInterval(() => run().catch((err) => console.error(err.message)), 60000)
 createServer(async (req, res) => {
   function out(data, status = 200, type = 'application/json') {
@@ -1215,6 +1353,15 @@ createServer(async (req, res) => {
             factHistory: undefined,
             factTypes,
             user,
+            recoveryStats: recovery.metrics(s),
+            recoveryStatus: Object.fromEntries(
+              s.customers
+                .filter((c) => c.mode === 'Human')
+                .map((c) => [
+                  c.id,
+                  recovery.status(c, s.recoverySettings, s.globalAutopilot),
+                ]),
+            ),
             backupAvailable: user.role === 'admin' && dbFile !== ':memory:',
             team: user.role === 'admin' ? team.list() : undefined,
             canLoadSample:
@@ -1318,4 +1465,182 @@ async function replay(state, lines) {
     )
   }
   return out
+}
+
+function afterStaff(c) {
+  const r = c.recovery,
+    cfg = s.recoverySettings
+  recovery.staffReply(c, cfg, Date.now())
+  if (cfg.summary) r.summary = staffSummary(c)
+  else delete r.summary
+  if (
+    !cfg.enabled ||
+    !s.globalAutopilot ||
+    !cfg.assess ||
+    !s.agent.autopilot ||
+    r.pending ||
+    r.confirm ||
+    r.sensitive ||
+    r.manualOnly ||
+    r.lock
+  )
+    return
+  const ticket = (r.checking = crypto.randomUUID())
+  assessResolution(s, c, e, keys)
+    .catch(() => false)
+    .then((resolved) =>
+      serial(() => {
+        if (c.recovery !== r || r.checking !== ticket) return
+        delete r.checking
+        r.resolved = resolved
+        r.uncertain = !resolved
+        save()
+      }),
+    )
+    .catch(() => {})
+}
+function staffAlert(c, message, supervisor = false, existing) {
+  const recipients = team
+    .list()
+    .filter(
+      (u) =>
+        u.enabled &&
+        u.alerts &&
+        u.phone !== c.phone &&
+        (!supervisor || u.id === s.recoverySettings.supervisor),
+    )
+  const link = publicUrl
+    ? publicUrl.origin + '/#chat=' + c.id
+    : 'Buka Inbox Bloom.'
+  const note =
+    existing ||
+    recordHandoff(
+      c,
+      message +
+        (supervisor && !recipients.length
+          ? ' · Supervisor WhatsApp belum diatur.'
+          : ''),
+      supervisor ? 'urgent' : 'normal',
+      'Alert',
+    )
+  if (demo) return
+  for (const u of recipients) {
+    post(
+      e.EVOLUTION_URL + '/message/sendText/' + encodeURIComponent(e.INSTANCE),
+      { number: u.phone, text: 'Bloom CS · ' + message + '\n' + link },
+      { apikey: e.EVOLUTION_KEY },
+    )
+      .catch(() =>
+        serial(() => {
+          note.reason += ' · WhatsApp gagal terkirim.'
+          save()
+        }),
+      )
+      .catch(() => {})
+  }
+}
+function resume(c, message) {
+  recovery.finish(c, true, message)
+  if (s.recoverySettings.notify)
+    staffAlert(c, 'Autopilot aktif kembali.', false, c.handoffs.at(-1))
+}
+function retryProvider(c, now) {
+  const r = c.recovery
+  const due = r.retryAt
+  delete r.retryAt
+  const text = c.chat.at(-1)?.text
+  if (
+    now - due > recovery.minute ||
+    !text ||
+    !c.waiting ||
+    !s.agent.autopilot ||
+    !s.recoverySettings.retry ||
+    r.lock ||
+    r.staff ||
+    r.confirm ||
+    r.sensitive ||
+    r.manualOnly
+  )
+    return
+  const d = decision(s, c, text)
+  const ticket = Symbol()
+  pending.set(c.id, ticket)
+  const cfg = s.recoverySettings,
+    policy = s.policy
+  selectScript({ ...s, decision: d }, c, text, e, keys)
+    .then((a) => applyRules(a, d))
+    .catch(() => null)
+    .then((answer) =>
+      serial(async () => {
+        if (pending.get(c.id) !== ticket) return
+        pending.delete(c.id)
+        if (
+          c.recovery !== r ||
+          r.lock ||
+          r.sensitive ||
+          r.confirm ||
+          r.staff ||
+          r.extension ||
+          !s.globalAutopilot ||
+          cfg !== s.recoverySettings ||
+          policy !== s.policy ||
+          !c.waiting ||
+          c.mode !== 'Human'
+        )
+          return
+        if (!answer || answer.human || (await evaluate(s, c, text)).human) {
+          recordHandoff(
+            c,
+            'Provider retry needs staff review.',
+            'normal',
+            'Update',
+          )
+          save()
+          return
+        }
+        resume(c, 'Provider tersedia kembali. Melanjutkan balasan tertunda.')
+        if (answer.productIndex !== undefined)
+          c.lastProduct = answer.productIndex
+        pending.set(c.id, ticket)
+        await sendOptions(c, answer, ticket)
+      }),
+    )
+    .catch(() => {})
+}
+function tickRecovery() {
+  const now = Date.now(),
+    cfg = s.recoverySettings
+  let changed = false
+  for (const c of s.customers) {
+    const r = c.recovery
+    if (!r || c.mode !== 'Human') continue
+    const alert = recovery.alertDue(c, cfg, now)
+    if (alert) {
+      c.waiting[alert] = now
+      if (alert === 'supervised') c.waiting.priority = 'urgent'
+      staffAlert(
+        c,
+        alert === 'supervised'
+          ? 'Eskalasi supervisor · pelanggan belum dijawab.'
+          : 'Pengingat CS · pelanggan menunggu jawaban.',
+        alert === 'supervised',
+      )
+      changed = true
+    }
+    if (!s.globalAutopilot || !cfg.enabled) continue
+    if (r.retryAt <= now) {
+      retryProvider(c, now)
+      changed = true
+    }
+    if (recovery.status(c, cfg, true, now).due <= now) {
+      resume(
+        c,
+        r.closed && !r.idleOnly
+          ? 'Autopilot aktif kembali setelah konfirmasi pelanggan.'
+          : 'Autopilot aktif kembali setelah balasan staf dan masa tunggu.',
+      )
+      changed = true
+    }
+  }
+  if (changed) save()
 }

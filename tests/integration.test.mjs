@@ -26,6 +26,10 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     let raw = ''
     for await (const part of req) raw += part
     if (req.url === '/model') {
+      if (raw.includes('Assess whether the staff reply'))
+        return res.end(
+          JSON.stringify({ choices: [{ message: { content: 'RESOLVED' } }] }),
+        )
       if (raw.includes('delayed')) await hold
       if (raw.includes('Product photo test')) {
         const content = raw.includes('Classify the latest')
@@ -325,6 +329,14 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     assert.equal(sent.length, 9)
     assert.equal(sent[7][1].number, staff.phone)
     assert.match(sent[7][1].text, /dialihkan/)
+    assert.match(
+      sent[7][1].text,
+      /Alasan: Pelanggan meminta berbicara dengan staf/,
+    )
+    assert.match(
+      sent[8][1].text,
+      /Alasan: Pelanggan meminta berbicara dengan staf/,
+    )
     assert.match(sent[8][1].text, /Pesan baru/)
     assert.ok(!sent[8][1].text.includes('Are you there'))
     const staffLogin = await api('login', {
@@ -360,7 +372,41 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     assert.ok(messages.some((m) => m.role === 'agent' && m.response))
     assert.equal(messages.at(-1).actor.id, team[0].id)
     assert.equal(messages.at(-1).response.count, 2)
+    const resolved = (await state()).customers[0]
+    assert.equal(sent.at(-1)[1].text, 'Happy to help')
+    assert.equal(resolved.handoffs.at(-1).reason, waiting[0].reason)
+    assert.equal(messages.at(-1).response.reason, waiting[0].reason)
+    assert.equal(resolved.reason, '')
+    assert.ok(!messages.some((m) => m.text.includes(waiting[0].reason)))
     assert.deepEqual(await (await api('cs-queue')).json(), [])
+    for (
+      let i = 0;
+      i < 40 && (await state()).customers[0].recovery.checking;
+      i++
+    )
+      await new Promise((r) => setTimeout(r, 20))
+    assert.ok((await state()).customers[0].recovery.resolved)
+    await api('evolution', event('closed', 'Terima kasih, sudah jelas'))
+    assert.equal((await state()).recoveryStatus[id].minutes, 5)
+    assert.deepEqual(await (await api('cs-queue')).json(), [])
+    await api('evolution', event('new-order', 'Harga Sample?'))
+    assert.equal((await state()).customers[0].mode, 'Autopilot')
+    assert.equal((await state()).recoveryStats.auto, 1)
+    await api('evolution', event('medical', 'Boleh diminum saat hamil?'))
+    assert.equal((await state()).customers[0].recovery.sensitive, true)
+    assert.equal(
+      (await api('action', { action: 'mode', mode: 'Autopilot', id })).status,
+      400,
+    )
+    assert.equal(
+      (await api('action', { action: 'recoveryControl', mode: 'resolve', id }))
+        .status,
+      400,
+    )
+    assert.equal(
+      (await api('action', { action: 'recoverySettings', id })).status,
+      400,
+    )
     cookie = (await api('login', { password: 'sample' })).headers
       .get('set-cookie')
       .split(';')[0]

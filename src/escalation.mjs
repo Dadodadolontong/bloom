@@ -71,6 +71,9 @@ export function saveEscalation(s, b) {
   }
   if (!['urgent', 'high', 'normal'].includes(b.priority))
     throw Error('Choose a priority')
+  const recovery = b.recovery || 'Inherit'
+  if (!['Inherit', 'Confirm', 'Lock', 'Idle'].includes(recovery))
+    throw Error('Invalid recovery rule')
   const phrases = clean(b.phrases, 1500)
   if (!phrases.split(/[,\n]/).some((x) => x.trim()))
     throw Error('Enter trigger phrases')
@@ -80,6 +83,7 @@ export function saveEscalation(s, b) {
       scope: b.scope,
       id: prior?.id || crypto.randomUUID(),
       priority: b.priority,
+      recovery,
       phrases,
       reason: clean(b.reason, 200),
     },
@@ -107,6 +111,9 @@ export function routing(state, c, text, at = Date.now()) {
   return {
     priority,
     availability,
+    recovery: ['Lock', 'Confirm', 'Idle'].find((x) =>
+      rules.some((r) => r.recovery === x),
+    ),
     reason: rule?.reason,
     ack: hours?.[priority === 'urgent' ? 'urgent' : availability],
   }
@@ -121,6 +128,7 @@ export async function evaluate(state, c, text, at = Date.now()) {
       human: true,
       sensitive: true,
       priority: route.priority,
+      recovery: route.recovery,
       availability: route.availability,
       reason: route.reason || reason || 'Review customer request',
       text: route.ack || base.text || '',
@@ -142,4 +150,49 @@ export async function evaluate(state, c, text, at = Date.now()) {
   }
   if (d.clarify) return { fixed: true, text: d.clarify }
   return result
+}
+
+const reviewMessages = {
+  'AI requested staff review. Automatic replies paused.':
+    'AI meminta bantuan staf saat menentukan maksud pelanggan. Periksa pertanyaan terakhir sebelum menjawab.',
+  'Review customer request':
+    'AI belum dapat menentukan jawaban. Periksa permintaan pelanggan.',
+  'Review product answer before sending.':
+    'Jawaban produk tidak lolos pemeriksaan awal. Cocokkan dengan informasi yang disetujui.',
+  'Staff review needed to verify product details.':
+    'AI tidak dapat memverifikasi jawaban produk. Periksa informasi resmi sebelum membalas.',
+  'Check missing or ambiguous reviewed answer':
+    'Jawaban belum disetujui atau ada beberapa kecocokan. Periksa FAQ dan testimoni.',
+  'Check delivery before retrying':
+    'Pengiriman pesan belum terkonfirmasi. Periksa WhatsApp sebelum mengirim ulang.',
+  'Integration failure. Review thread.':
+    'Integrasi gagal. Periksa percakapan dan status pengiriman.',
+  'Stock changed. Check available options.':
+    'Stok berubah saat menyiapkan balasan. Periksa kemasan yang masih tersedia.',
+  'Conflicting playbooks':
+    'Beberapa aturan penjualan bertentangan. Tinjau permintaan pelanggan.',
+  'Unverified size or base unit':
+    'Ukuran atau satuan belum terverifikasi. Periksa katalog.',
+}
+export function explainReview(reason, text = '') {
+  const explanation = Object.hasOwn(reviewMessages, reason)
+    ? reviewMessages[reason]
+    : reason || reviewMessages['Review customer request']
+  const topic = /\bbpom\b/i.test(text)
+    ? 'BPOM'
+    : /\bhalal\b/i.test(text)
+      ? 'halal'
+      : ''
+  return topic
+    ? 'Pertanyaan sertifikasi ' +
+        topic +
+        '. Periksa dokumen resmi sebelum menjawab. ' +
+        explanation
+    : explanation
+}
+export function recordHandoff(c, reason, priority, kind, at = Date.now()) {
+  const note = { reason, priority, kind, at, after: c.chat.length }
+  c.handoffs ??= []
+  c.handoffs.push(note)
+  return note
 }

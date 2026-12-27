@@ -1,4 +1,4 @@
-import { resolveCatalog } from './core.mjs'
+import { resolveCatalog, priced } from './core.mjs'
 export const defaults = {
   instructions: {
     identity: 'WhatsApp sales assistant',
@@ -72,12 +72,20 @@ defaults.rules = []
 export function changeRule(s, b) {
   const rules = s.policyDraft.rules
   const i = rules.findIndex((r) => r.id === b.ruleId)
+  if (b.ruleId && i < 0) throw Error('Playbook no longer exists')
+  if (
+    i >= 0 &&
+    rules[i].scope !== b.scope &&
+    [rules[i].scope, b.scope].some((id) => s.products.some((p) => p.id === id))
+  )
+    throw Error('Edit this playbook on its product')
   if (b.remove) {
     if (i >= 0) rules.splice(i, 1)
     return
   }
   const r = fields(
     {
+      availability: 'any',
       intent: '',
       scope: '',
       phrases: '',
@@ -89,14 +97,21 @@ export function changeRule(s, b) {
     b,
   )
   if (
+    !['any', 'single', 'multiple'].includes(r.availability) ||
     !r.intent ||
     ![
       'global',
       ...s.products.flatMap((p) => [p.id, 'category/' + p.category]),
     ].includes(r.scope) ||
-    !['respond', 'review', 'text only', 'clarify', 'no comparison'].includes(
-      r.effect,
-    ) ||
+    ![
+      'respond',
+      'review',
+      'text only',
+      'clarify',
+      'no comparison',
+      'budget',
+      'guide',
+    ].includes(r.effect) ||
     (r.effect === 'clarify' && !r.fallback)
   )
     throw Error('Check intent, scope, action and clarification')
@@ -104,9 +119,17 @@ export function changeRule(s, b) {
   if (i < 0) rules.push(r)
   else rules[i] = r
 }
+function compatible(x, r) {
+  const actions = [x.effect, r.effect]
+  return (
+    actions.some((a) => ['guide', 'budget'].includes(a)) &&
+    actions.some((a) => ['text only', 'no comparison'].includes(a))
+  )
+}
 export function decision(s, c, text) {
   const t = text.toLowerCase()
   const { product: p } = resolveCatalog(s, c, text)
+  const count = (p?.units || []).filter((u) => u.stock > 0 && priced(u)).length
   const scopes = [
     'global',
     p?.category ? 'category/' + p.category : null,
@@ -116,6 +139,9 @@ export function decision(s, c, text) {
     .filter(
       (r) =>
         scopes.includes(r.scope) &&
+        (!r.availability ||
+          r.availability === 'any' ||
+          (r.availability === 'single' ? count === 1 : count > 1)) &&
         (!r.phrases ||
           r.phrases
             .toLowerCase()
@@ -127,11 +153,23 @@ export function decision(s, c, text) {
     rules.some(
       (x) =>
         x.scope === r.scope &&
+        !compatible(x, r) &&
         (x.effect !== r.effect || x.fallback !== r.fallback),
     ),
   )
   const hold = rules.find((r) => r.effect === 'review')
   return {
+    strategy: rules.findLast((r) => ['guide', 'budget'].includes(r.effect))
+      ?.effect,
+    modifiers: rules
+      .filter((r) => ['text only', 'no comparison'].includes(r.effect))
+      .flatMap((r) =>
+        r.phrases
+          .toLowerCase()
+          .split(/[,\n]/)
+          .map((x) => x.trim())
+          .filter((x) => x && t.includes(x)),
+      ),
     product: p?.id,
     intent: rules.at(-1)?.intent,
     reason: hold
@@ -177,9 +215,137 @@ export function publish(s, version) {
     'global',
     ...s.products.flatMap((p) => [p.id, 'category/' + p.category]),
   ])
+  if (
+    Object.keys(next.productGuards || {}).some(
+      (id) => !s.products.some((p) => p.id === id),
+    )
+  )
+    throw Error('Missing product for guardrails')
   if (next.rules.some((r) => !targets.has(r.scope)))
     throw Error('A playbook refers to a missing product or category')
   s.policy = structuredClone(next)
   s.policyDraft = structuredClone(next)
   snapshot(s)
+}
+
+export function seedIndonesianDraft(s) {
+  if (JSON.stringify(s.policyDraft) !== JSON.stringify(defaults))
+    throw Error(
+      'Draf sudah berisi pengaturan. Contoh tidak dimuat agar perubahan Anda tetap tersimpan.',
+    )
+  const policyDraft = structuredClone(defaults)
+  policyDraft.instructions = fields(defaults.instructions, {
+    identity:
+      'Saya asisten virtual Bloom yang membantu pelanggan memilih produk, memahami pilihan kemasan, dan memesan kembali lewat WhatsApp.',
+    voice:
+      'Gunakan bahasa Indonesia sehari-hari yang hangat dan jelas. Ikuti bahasa pelanggan jika mereka beralih bahasa. Hindari gaya brosur dan jangan mengulang salam.',
+    address:
+      'Sapa dengan “Kak” seperlunya. Jika pelanggan menyebut panggilan yang disukai, gunakan panggilan itu.',
+    length:
+      'Utamakan 1–3 kalimat pendek. Jika pelanggan meminta perbandingan, tampilkan pilihan agar mudah dibaca.',
+    priorities:
+      'Jawab pertanyaan terakhir dulu. Gunakan informasi produk yang disetujui. Bedakan harga total terendah dan harga per satuan paling hemat. Jangan menjanjikan hasil atau mengarang promo.',
+    followUp:
+      'Jika pilihan belum jelas, ajukan satu pertanyaan singkat. Tunggu konfirmasi sebelum melanjutkan pesanan. Jangan mendesak pelanggan yang masih mempertimbangkan.',
+    examples:
+      'Pelanggan — Aku baru mau coba.\nAsisten — Mau mulai dari kemasan kecil dulu, Kak? Saya bisa bantu cek pilihan yang tersedia.\n\nPelanggan — Nanti aku pikir dulu.\nAsisten — Boleh, Kak. Kalau ada yang ingin dibandingkan lagi, tinggal kabari saya ya.',
+  })
+  policyDraft.guards = guards({
+    ...defaults.guards,
+    topics: 'salah kirim, paket hilang, pembayaran ganda',
+    examples: 'Saya sudah transfer dua kali\nPesanan saya belum sampai',
+    reason:
+      'Tim layanan pelanggan perlu memeriksa pesanan atau pembayaran sebelum membalas.',
+  })
+  for (const [
+    intent,
+    phrases,
+    effect,
+    instructions = '',
+    fallback = '',
+    reason = '',
+  ] of [
+    [
+      'Menjelaskan manfaat',
+      'manfaatnya apa, apa manfaatnya, apa manfaat produk',
+      'text only',
+      'Sebutkan produk yang sedang dibahas. Jelaskan satu atau dua manfaat umum dari informasi yang disetujui, tanpa klaim medis atau ajakan membeli.',
+    ],
+    [
+      'Menanggapi keberatan harga',
+      'terlalu mahal, kemahalan, di luar anggaran, lebih murah',
+      'budget',
+      'Tanggapi dengan empati. Jika tersedia, tawarkan kemasan dengan harga total lebih rendah. Jangan menawarkan diskon yang belum disetujui.',
+    ],
+    [
+      'Membantu memilih kemasan',
+      'bingung pilih ukuran, bingung pilih kemasan',
+      'guide',
+      'Jika hanya ada satu pilihan, jelaskan kemasan yang tersedia tanpa meminta pelanggan memilih ukuran. Jika ada beberapa pilihan, ajukan satu pertanyaan tentang kebutuhan atau anggaran pelanggan.',
+    ],
+    [
+      'Mengirim harga tanpa foto',
+      'tanpa foto, tidak perlu gambar',
+      'text only',
+      'Sampaikan harga dan nama kemasan yang diminta tanpa mengirim gambar.',
+    ],
+    [
+      'Menampilkan pilihan tanpa rekomendasi',
+      'tanpa rekomendasi, jangan dibandingkan',
+      'no comparison',
+      'Tampilkan pilihan yang tersedia tanpa menyarankan satu pilihan terbaik.',
+    ],
+    [
+      'Permintaan harga grosir',
+      'harga reseller, harga grosir, mau jadi distributor',
+      'review',
+      '',
+      '',
+      'Tim penjualan perlu memeriksa syarat dan harga khusus sebelum memberi penawaran.',
+    ],
+  ])
+    changeRule(
+      { ...s, policyDraft },
+      {
+        intent,
+        phrases,
+        effect,
+        instructions,
+        fallback,
+        reason,
+        scope: 'global',
+      },
+    )
+  s.policyDraft = policyDraft
+}
+
+export function saveProductGuards(s, b) {
+  const id = b.productId
+  if (!s.products.some((p) => p.id === id)) throw Error('Product not found')
+  const draft = s.policyDraft
+  const overrides = { ...draft.productGuards }
+  if (b.remove !== 'on') {
+    const g = guards({
+      ...b,
+      media: b.media || '20',
+      cooldown: b.cooldown || '0',
+      delay: b.delay || '500',
+    })
+    for (const key of ['media', 'cooldown', 'delay'])
+      if (b[key] == null || b[key] === '') delete g[key]
+    overrides[id] = g
+  } else delete overrides[id]
+  if (Object.keys(overrides).length) draft.productGuards = overrides
+  else delete draft.productGuards
+}
+export function deliveryLimits(state, product) {
+  const g = state.policy.guards,
+    extra = state.policy.productGuards?.[product?.id]
+  if (!extra) return g
+  return {
+    ...g,
+    media: Math.min(g.media, extra.media ?? g.media),
+    cooldown: Math.max(g.cooldown, extra.cooldown ?? g.cooldown),
+    delay: Math.max(g.delay, extra.delay ?? g.delay),
+  }
 }

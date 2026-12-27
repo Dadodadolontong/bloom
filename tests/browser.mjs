@@ -96,7 +96,9 @@ try {
   await page.getByRole('button', { name: 'bold', exact: true }).click()
   await editor.locator('b,strong').waitFor()
   await click('Save product')
-  await page.getByText('Test supplement', { exact: true }).waitFor()
+  await page
+    .getByRole('heading', { name: 'Test supplement', exact: true })
+    .waitFor()
   await page.reload()
   await click('Products')
   const card = page.locator('.product-card').last()
@@ -193,6 +195,30 @@ try {
 
   await click('Restore v1')
   await page.getByText('Version history · v3', { exact: true }).waitFor()
+  await click('Muat contoh Bahasa Indonesia')
+  await page.getByText('Sales playbooks (6)', { exact: true }).click()
+  await page
+    .locator('summary')
+    .filter({ hasText: 'Membantu memilih kemasan' })
+    .click()
+  assert.match(
+    await page.locator('[name=instructions]:visible').inputValue(),
+    /hanya ada satu pilihan/,
+  )
+  await page.getByText('Playground · compare policies', { exact: true }).click()
+  await page
+    .locator('[name=scenario]')
+    .fill('Saya bingung pilih kemasan\nAda harga grosir?')
+  await click('Compare decisions')
+  await page
+    .locator('#comparison')
+    .getByText(/Tim penjualan/)
+    .first()
+    .waitFor()
+  assert.match(
+    await page.locator('#comparison').innerText(),
+    /hanya ada satu pilihan/,
+  )
   await page.locator('#provider').selectOption('subscription')
   await click('Save settings')
   await page
@@ -226,6 +252,76 @@ try {
     await page.locator('#connection img[src$="TEST' + n + '"]').waitFor()
   await page.getByText('WhatsApp connected', { exact: true }).waitFor()
   assert.equal(await page.locator('#connection img').count(), 0)
+  await page.unroute('**/state')
+  await click('Add staff')
+  const userForm = page.locator('dialog form[data-action=staffAccount]')
+  for (const [name, value] of Object.entries({
+    name: 'Test Staff',
+    username: 'staff.demo',
+    phone: '620000000088',
+    password: 'Only for synthetic test',
+  }))
+    await userForm.locator('[name=' + name + ']').fill(value)
+  await click('Continue')
+  await page.getByText('staff.demo').waitFor()
+  await click('Inbox')
+  await click('Autopilot')
+  await page.locator('[data-do="mode:Autopilot"].active').waitFor()
+  await click('Take over')
+  await page.locator('[data-do="mode:Human"].active').waitFor()
+  await simulate('Test waiting queue')
+  await page
+    .locator('.bubble')
+    .filter({ hasText: 'Test waiting queue' })
+    .waitFor()
+  await page.locator('#cs-banner .cs-wait').waitFor()
+  await page.locator('[data-action=send] textarea').fill('Reply from test')
+  await click('Send')
+  await page.locator('#cs-banner .cs-wait').waitFor({ state: 'hidden' })
+  await click('Response times')
+  await page.getByText('Human team').waitFor()
+  await page.getByText('Reply history').waitFor()
+  await click('Products')
+  const local = page.locator('.item-policy').last()
+  await local.locator(':scope > summary').click()
+  await local.getByText('Guardrails and escalation', { exact: true }).click()
+  await local.locator('[name=topics]').fill('sample-only')
+  await local.locator('[name=media]').fill('1')
+  await local.getByText('Save guardrails draft').click()
+  await local.getByText('Unpublished changes').waitFor()
+  await local.getByText('Sales playbooks (0)').click()
+  await local.getByText('Add a playbook').click()
+  await local.locator('[name=intent]').fill('Only this product')
+  await local.locator('[name=phrases]').fill('special case')
+  await local.getByText('Save playbook draft').click()
+  await local
+    .locator('summary')
+    .filter({ hasText: 'Only this product' })
+    .waitFor()
+  assert.equal(
+    await page
+      .locator('.item-policy')
+      .first()
+      .locator('[name=topics]')
+      .inputValue(),
+    '',
+  )
+  await click('AI Agent')
+  await page.getByText('Sales playbooks (6)', { exact: true }).waitFor()
+  assert.equal(
+    await page
+      .locator('summary')
+      .filter({ hasText: 'Only this product' })
+      .count(),
+    0,
+  )
+  assert.equal(
+    await page
+      .locator('select[name=scope] option')
+      .filter({ hasText: 'Test supplement' })
+      .count(),
+    0,
+  )
   console.log('Browser checks passed')
 } finally {
   await browser?.close()

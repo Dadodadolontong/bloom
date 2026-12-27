@@ -238,8 +238,7 @@ export async function reply(s, c, text) {
     return { human: true, sensitive: true, text: 'I’ll pass this to our team.' }
   if (/later|snooze|nanti/.test(t))
     return { pause: true, text: 'Reminders paused for 7 days.' }
-  const g = s.policy?.guards
-  if (
+  const needsReview = (g) =>
     g &&
     (g.review === 'yes' ||
       [g.topics, g.examples]
@@ -247,15 +246,20 @@ export async function reply(s, c, text) {
         .toLowerCase()
         .split(/[,\n]/)
         .some((v) => v.trim() && t.includes(v.trim())))
-  )
-    return {
-      human: true,
-      sensitive: true,
-      text: '',
-      reason: g.reason || 'Review required',
-    }
+  const review = (g) => ({
+    human: true,
+    sensitive: true,
+    text: '',
+    reason: g.reason || 'Review required',
+  })
+  if (needsReview(s.policy?.guards)) return review(s.policy.guards)
   const resolved = resolveCatalog(s, c, text)
   const matches = resolved.named
+  const candidates = matches.length ? matches : [resolved.product]
+  for (const item of candidates) {
+    const guard = s.policy?.productGuards?.[item?.id]
+    if (needsReview(guard)) return review(guard)
+  }
   if (
     /\b(ada produk apa|produk apa saja|what products|list products|katalog|catalog)\b/.test(
       t,
@@ -302,6 +306,8 @@ export async function reply(s, c, text) {
       ? index
       : (c.choosing ?? c.cart?.p ?? c.lastProduct ?? previous?.p)
   const item = s.products[p]
+  if (!resolved.product && needsReview(s.policy?.productGuards?.[item?.id]))
+    return review(s.policy.productGuards[item.id])
   if (!item)
     return {
       text:

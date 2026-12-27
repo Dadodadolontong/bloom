@@ -50,6 +50,7 @@ for (const provider of [
         async (url, init) => {
           const body = JSON.parse(init.body)
           assert.equal(body.model, 'sample-model')
+          if (provider === 'openrouter') assert.equal(body.max_tokens, 1500)
           assert(init.body.includes('Vitamin C'))
           assert(init.body.includes('Bahasa Indonesia'))
           assert(!init.body.includes(c.name))
@@ -318,4 +319,81 @@ test('general benefits follow the active product and still require claim review'
     assert.equal(answer.text, 'Ini untuk rutinitas harian.')
   }
   assert.ok((await ask('HANDOFF')).human)
+})
+
+import {
+  decision,
+  changeRule,
+  defaults,
+  seedIndonesianDraft,
+} from '../src/policy.mjs'
+test('AI guidance uses available units, handles budget and keeps review checks', async () => {
+  const s = seed(false),
+    keys = store()
+  s.agent = configure(
+    { provider: 'custom', model: 'test', autopilot: 'on' },
+    env,
+    keys,
+  )
+  const p = {
+    id: 'a',
+    name: 'Herbal sample',
+    info: 'Herbal tea',
+    units: [
+      { id: 'a', label: 'Box', stock: 1, price: 40000 },
+      { id: 'b', label: 'Tin', stock: 0, price: 10000 },
+    ],
+  }
+  s.products = [p]
+  s.policyDraft = structuredClone(defaults)
+  seedIndonesianDraft(s)
+  s.policy = s.policyDraft
+  const c = { chat: [], lastProduct: 0 }
+  const ask = async (text, caption, review = 'OK') => {
+    const d = decision(s, c, text)
+    let n = 0
+    return selectScript(
+      { ...s, decision: d },
+      c,
+      text,
+      env,
+      keys,
+      async (_, init) => {
+        const brief = JSON.parse(JSON.parse(init.body).messages[1].content)
+        assert.equal(
+          brief.availableUnits.length,
+          p.units.filter((u) => u.stock).length,
+        )
+        return Response.json({
+          choices: [{ message: { content: n++ ? review : caption } }],
+        })
+      },
+    )
+  }
+  assert.match(
+    (await ask('Bingung pilih kemasan', 'Saat ini hanya ada satu ukuran.'))
+      .text,
+    /Box.*Rp40.000/,
+  )
+  assert.ok((await ask('Kemahalan', 'Mau ukuran lain?')).human)
+  p.units[1].stock = 1
+  assert.match(
+    (await ask('Kemahalan', 'Ini yang paling ringan di kantong.')).text,
+    /Tin.*Rp10.000/,
+  )
+  assert.equal(
+    (await ask('Bingung pilih kemasan tanpa foto', 'Berapa anggarannya?')).text,
+    'Berapa anggarannya?',
+  )
+  assert.ok((await ask('Kemahalan', 'Harga khusus', 'HANDOFF')).human)
+  changeRule(s, {
+    scope: 'global',
+    phrases: 'pilihan',
+    effect: 'guide',
+    availability: 'multiple',
+    intent: 'Bantu',
+  })
+  assert.equal(decision(s, c, 'pilihan').strategy, 'guide')
+  p.units[1].stock = 0
+  assert.equal(decision(s, c, 'pilihan').strategy, undefined)
 })

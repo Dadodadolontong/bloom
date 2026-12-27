@@ -94,7 +94,7 @@ Tests use synthetic records, in-memory databases, loopback mock services and por
 
 ## Connecting a staging instance
 
-Use a private .env file in the project root. Restart after changes. Never commit tokens or SQLite files. Set ADMIN_PASSWORD even in demo if the machine is shared. Live mode starts with an empty live.sqlite and requires a password. The operator UI is loopback-only. Expose only the two callback paths through a trusted HTTPS gateway.
+Use a private .env file in the project root. Restart after changes. Never commit tokens or SQLite files. Set ADMIN_PASSWORD even in demo if the machine is shared. Live mode starts with an empty live.sqlite and requires a password. The operator UI accepts local requests and the configured HTTPS origin.
 
 | Variable | Meaning |
 | --- | --- |
@@ -126,3 +126,29 @@ Use Playground with synthetic lines to compare the published and draft rules off
 Run policy regression tests with `node --test tests/policy.test.mjs` and browser checks with `node tests/browser.mjs`.
 
 Run the focused benefits follow-up regression with `node --test --test-name-pattern='general benefits' tests/agent.test.mjs`.
+
+### Inventory-aware playbooks
+
+Use AI Agent → Sales playbooks to choose a scope, availability (any, one or several in-stock priced units), trigger phrases and action. The guide action generates a preference question for multiple packs or explains the sole option. The budget action uses the lowest total catalog price. Both use a second model review and insert any quoted price from the catalog. The fixed clarification action remains available for approved verbatim messages. OpenRouter requests allow 1,500 output tokens including reasoning. Test saved changes before publishing.
+
+Run `node --test tests/agent.test.mjs tests/policy.test.mjs` to check guidance, stock changes, escalation and provider settings.
+
+### HTTPS reverse proxy
+
+Set `PUBLIC_ORIGIN=https://crm.example.test` in the ignored `.env.bloom` using your exact public hostname. Preserve the Host header and forward to `http://ban-bloom:4318` on the external `cloudflare-net` network. Recreate the CRM with `docker compose --env-file .env.bloom up -d --no-deps crm`. Local login stays available. Run `node --test tests/integration.test.mjs` to check proxy login and rejection of mismatched origins.
+
+## Customer service accounts and response times
+
+Use username `admin` with the existing operator password. In Settings → CS staff, add each team member with a unique username, password and international WhatsApp number. Verify numbers before enabling alerts. Editing or disabling an account ends its sessions. Sessions expire after 12 hours or a CRM restart. CS accounts can work in the Inbox, manage customers, create checkout links, mark orders fulfilled and view team response times. Only the administrator can change store settings, catalog, automation and staff accounts.
+
+Enabled staff with WhatsApp alerts receive an Indonesian message for each escalation with work waiting and each new customer message in Human mode. The sending customer's own number is excluded. Configure PUBLIC_ORIGIN for a direct chat link. The alert omits customer text. The Response times page lists the most recent notification status per waiting chat. Submitted means accepted by Evolution. Failed alerts are not automatically resent. The in-app banner polls every four seconds while signed in.
+
+Response tracking starts after deployment. The first unanswered inbound webhook starts the customer clock. The first accepted AI or staff reply ends it. A handoff starts a separate CS clock. New messages while waiting do not reset either clock. Only the first part of an AI gallery counts. Drafts, reminders and failed sends do not count. Copilot replies sent by staff are attributed to their signed-in account. Reply through Bloom for attribution. Direct replies from the linked phone do not appear in the report. History uses the reply time for the rolling 7, 30 or 90 day filter.
+
+Run `node --test tests/responses.test.mjs tests/integration.test.mjs` for timer, login and alert coverage and `node tests/browser.mjs` for the queue UI.
+
+### Product AI rules
+
+Expand Product AI rules on a saved product card to edit its additional escalation phrases, required review, media limits and sales playbooks. Product scope follows the stored product ID across renames. Blank delivery settings inherit the shared settings. The lowest media cap and longest cooldown and delay apply. AI Agent contains common guardrails and global or category playbooks. Test and publish the combined draft there. Restoring a policy revision restores its product rules too.
+
+Run `node --test tests/policy.test.mjs` and `node tests/browser.mjs` to verify scope isolation.

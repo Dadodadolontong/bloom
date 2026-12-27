@@ -1,4 +1,9 @@
+import { teamStore } from './team.mjs'
+import { receive, escalate, complete, queueFor } from './responses.mjs'
 import {
+  saveProductGuards,
+  deliveryLimits,
+  seedIndonesianDraft,
   snapshot,
   publish,
   defaults,
@@ -12,7 +17,7 @@ import {
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+
 import { saveProduct, legacyProduct } from './catalog.mjs'
 import {
   configure,
@@ -44,6 +49,13 @@ const e = process.env,
   origin = 'http://127.0.0.1:' + port
 if (!demo && (!e.ADMIN_PASSWORD || !e.HOOK_SECRET || !e.INSTANCE))
   throw Error('Missing live settings')
+const publicUrl = !demo && e.PUBLIC_ORIGIN ? new URL(e.PUBLIC_ORIGIN) : null
+if (
+  publicUrl &&
+  (publicUrl.protocol !== 'https:' ||
+    publicUrl.origin !== e.PUBLIC_ORIGIN.replace(/\/$/, ''))
+)
+  throw Error('PUBLIC_ORIGIN must be an HTTPS origin')
 const db = new DatabaseSync(
   e.DB_FILE || (demo ? 'bloom-demo.sqlite' : 'live.sqlite'),
 )
@@ -75,7 +87,57 @@ s.agent ??= {
 }
 const pending = new Map()
 save()
-const session = randomUUID()
+const team = teamStore(db, e.ADMIN_PASSWORD)
+function notifyCS(c, kind) {
+  const w = escalate(c, kind)
+  const recipients = team
+    .list()
+    .filter((u) => u.enabled && u.alerts && u.phone !== c.phone)
+  const event = w.event
+  const link = publicUrl
+    ? publicUrl.origin + '/#chat=' + c.id
+    : 'Buka Inbox Bloom.'
+  for (const u of recipients) {
+    const status = { user: u.name, state: demo ? 'Simulated' : 'Pending' }
+    w.notifications.push(status)
+    if (demo) continue
+    const body = {
+      number: u.phone,
+      text:
+        'Bloom CS · ' +
+        (kind === 'Message'
+          ? 'Pesan baru untuk staf'
+          : 'Percakapan dialihkan ke staf') +
+        '\nMohon segera tanggapi di Bloom.\n' +
+        link,
+    }
+    post(
+      e.EVOLUTION_URL + '/message/sendText/' + encodeURIComponent(e.INSTANCE),
+      body,
+      { apikey: e.EVOLUTION_KEY },
+    )
+      .then(
+        () => 'Submitted',
+        () => 'Failed',
+      )
+      .then((result) =>
+        serial(() => {
+          if (c.waiting?.event === event) {
+            status.state = result
+            save()
+          }
+        }),
+      )
+      .catch(() => {})
+  }
+  save()
+}
+function handoff(c, reason) {
+  const already = c.mode === 'Human' && c.waiting?.event
+  c.mode = 'Human'
+  c.reason = reason
+  if (!already) notifyCS(c, 'Handoff')
+}
 async function post(url, body, headers) {
   const r = await fetch(url, {
     method: 'POST',
@@ -86,7 +148,7 @@ async function post(url, body, headers) {
   if (!r.ok) throw Error('Provider rejected request')
   return r.json()
 }
-async function send(c, text, role = 'agent', image) {
+async function send(c, text, role = 'agent', image, actor, reminder = false) {
   if (!text?.trim()) throw Error('Empty message')
   const photo =
     image &&
@@ -94,6 +156,8 @@ async function send(c, text, role = 'agent', image) {
   pending.delete(c.id)
   const m = {
     role,
+    actor: actor ? { id: actor.id, name: actor.name } : undefined,
+    reminder,
     image: photo ? image : undefined,
     text,
     at: Date.now(),
@@ -122,11 +186,12 @@ async function send(c, text, role = 'agent', image) {
       )
       m.status = 'Submitted'
     } catch {
-      c.mode = 'Human'
-      c.reason = 'Check delivery before retrying'
+      handoff(c, 'Check delivery before retrying')
       throw Error(c.reason)
     }
   }
+  complete(c, m)
+  if (role === 'staff') c.reason = ''
 }
 async function checkout(c, p, q, unitId) {
   if (!demo && (!e.CHECKOUT_URL || !e.CHECKOUT_KEY))
@@ -163,8 +228,8 @@ async function sendOptions(c, answer, ticket, index = 0) {
     c.mode !== 'Autopilot'
   )
     return
-  if (!index)
-    answer = { ...answer, messages: mediaPlan(answer, c, s.policy.guards) }
+  const limits = deliveryLimits(s, s.products[answer.productIndex])
+  if (!index) answer = { ...answer, messages: mediaPlan(answer, c, limits) }
   const messages = answer.messages
   const part = messages[index]
   const product = s.products[answer.productIndex]
@@ -172,8 +237,7 @@ async function sendOptions(c, answer, ticket, index = 0) {
     messages.some((m) => m.unitId && !sellingUnit(product, m.unitId)?.stock)
   ) {
     pending.delete(c.id)
-    c.mode = 'Human'
-    c.reason = 'Stock changed. Check available options.'
+    handoff(c, 'Stock changed. Check available options.')
     save()
     return
   }
@@ -183,7 +247,7 @@ async function sendOptions(c, answer, ticket, index = 0) {
       pending.set(c.id, ticket)
       setTimeout(
         () => serial(() => sendOptions(c, answer, ticket, index + 1)),
-        s.policy.guards.delay,
+        limits.delay,
       )
     }
   } finally {
@@ -200,14 +264,15 @@ async function evaluate(state, c, text) {
   }
   return result
 }
-async function incoming(c, text) {
+async function incoming(c, text, received = Date.now()) {
+  receive(c, received)
   pending.delete(c.id)
-  c.chat.push({ role: 'customer', text, at: Date.now() })
+  c.chat.push({ role: 'customer', text, at: received })
   const result = await evaluate(s, c, text)
   const d = decision(s, c, text)
   if (result.stop) c.consent = false
   if (result.pause) c.pause = Date.now() + 7 * day
-  if (c.mode === 'Human') return
+  if (c.mode === 'Human') return notifyCS(c, 'Message')
   const auto = c.mode === 'Autopilot'
   if (auto && !s.globalAutopilot && !result.sensitive) return
   const focus = resolveCatalog(s, c, text)
@@ -293,12 +358,13 @@ async function incoming(c, text) {
             return sendOptions(c, answer, ticket)
           }
           pending.delete(c.id)
-          if (answer.human) c.mode = 'Human'
+
           c.reason = answer.failed
             ? answer.reason + '. Reply manually.'
             : answer.human
               ? answer.reason || 'Review customer request'
               : 'AI draft · review before sending'
+          if (answer.human) handoff(c, c.reason)
           c.draft = answer.human ? '' : answer.text
           save()
         }),
@@ -307,8 +373,7 @@ async function incoming(c, text) {
     return
   }
   if (result.human) {
-    c.mode = 'Human'
-    c.reason = result.reason || 'Review customer request'
+    handoff(c, result.reason || 'Review customer request')
     c.draft = result.text
     return
   }
@@ -336,7 +401,7 @@ async function incoming(c, text) {
               ?.image,
           },
           c,
-          s.policy.guards,
+          deliveryLimits(s, s.products[result.cart.p]),
         )[0].image
       : undefined,
   )
@@ -346,21 +411,37 @@ async function run() {
   if (!demo && e.ALLOW_REMINDERS !== '1') return
   for (const c of s.customers) {
     const { ready, kind, o } = due(s, c)
-    if (ready && s.enabled[kind] && !pending.has(c.id)) {
+    if (!c.waiting && ready && s.enabled[kind] && !pending.has(c.id)) {
       o.sent.push(kind)
       c.last = Date.now()
       try {
-        await send(c, reminder(s, o, kind))
+        await send(c, reminder(s, o, kind), 'agent', undefined, undefined, true)
       } catch {
         save()
       }
     }
   }
 }
-async function action(b) {
+async function action(b, user) {
+  if (
+    user.role !== 'admin' &&
+    ![
+      'mode',
+      'consent',
+      'send',
+      'checkout',
+      'suggest',
+      'add',
+      'fulfill',
+    ].includes(b.action)
+  )
+    throw Error('Administrator access required')
   const c = s.customers.find((x) => x.id === b.id),
     o = s.orders.find((x) => x.id === b.order)
   switch (b.action) {
+    case 'staffAccount':
+      team.saveUser(b)
+      return
     case 'globalAutopilot':
       if (typeof b.enabled !== 'boolean') throw Error('Choose on or off')
       s.globalAutopilot = b.enabled
@@ -393,6 +474,8 @@ async function action(b) {
       pending.delete(c.id)
       if (!['Human', 'Autopilot', 'Copilot'].includes(b.mode))
         throw Error('Unknown mode')
+      if (b.mode === 'Human' && c.mode !== 'Human' && c.waiting)
+        notifyCS(c, 'Handoff')
       c.mode = b.mode
       c.reason = ''
       c.draft = ''
@@ -402,14 +485,20 @@ async function action(b) {
       c.consent = !c.consent
       break
     case 'send':
-      await send(c, b.text, 'staff')
+      await send(c, b.text, 'staff', undefined, user)
       break
     case 'simulate':
       if (!demo) throw Error('Demo only')
       await incoming(c, b.text)
       break
+    case 'sampleDraft':
+      seedIndonesianDraft(s)
+      return
     case 'rule':
       changeRule(s, b)
+      return
+    case 'itemGuards':
+      saveProductGuards(s, b)
       return
     case 'guards':
       s.policyDraft.guards = guards(b)
@@ -476,7 +565,11 @@ async function action(b) {
         )
         if (answer.human)
           return { ...answer, source: answer.reason || 'Review' }
-        const messages = mediaPlan(answer, client, state.policy.guards)
+        const messages = mediaPlan(
+          answer,
+          client,
+          deliveryLimits(state, state.products[answer.productIndex]),
+        )
         return {
           ...answer,
           messages: answer.messages ? messages : undefined,
@@ -501,7 +594,13 @@ async function action(b) {
       )
     }
     case 'checkout':
-      await send(c, await checkout(c, b.p, b.q, b.unitId), 'staff')
+      await send(
+        c,
+        await checkout(c, b.p, b.q, b.unitId),
+        'staff',
+        undefined,
+        user,
+      )
       break
     case 'fulfill':
       fulfill(o)
@@ -551,12 +650,13 @@ createServer(async (req, res) => {
   }
   try {
     const path = req.url
+    const arrived = Date.now()
+    const token = req.headers.cookie
+      ?.split(/;\s*/)
+      .find((x) => x.startsWith('crm='))
+      ?.slice(4)
     if (req.method === 'GET' && /^\/images\/[a-f0-9-]{36}$/.test(path)) {
-      if (
-        e.ADMIN_PASSWORD &&
-        !req.headers.cookie?.split('; ').includes('crm=' + session)
-      )
-        return out({}, 401)
+      if (!team.current(token)) return out({}, 401)
       const image = db
         .prepare('SELECT data FROM unit_images WHERE id=?')
         .get(path.slice(8))
@@ -595,6 +695,18 @@ createServer(async (req, res) => {
         throw Error('Upload too large. Save fewer images at once.')
     }
     const b = JSON.parse(raw)
+    const local =
+      req.headers.host === '127.0.0.1:' + port && req.headers.origin === origin
+    const remote =
+      publicUrl &&
+      req.headers.host === publicUrl.host &&
+      req.headers.origin === publicUrl.origin
+    if (!local && !remote && path !== '/evolution' && path !== '/payment')
+      return out({}, 403)
+    if (path === '/cs-queue') {
+      if (!team.current(token)) return out({}, 401)
+      return out(queueFor(s))
+    }
     await serial(async () => {
       try {
         if (path === '/evolution' || path === '/payment') {
@@ -635,19 +747,14 @@ createServer(async (req, res) => {
               customer(s, d.pushName || b.pushName || phone, phone)
             s.seen.push(k.id)
             try {
-              await incoming(c, text || '[Unsupported attachment]')
+              await incoming(c, text || '[Unsupported attachment]', arrived)
             } catch {
-              c.mode = 'Human'
-              c.reason = 'Integration failure. Review thread.'
+              handoff(c, 'Integration failure. Review thread.')
             }
           }
           return out({})
         }
-        if (
-          req.headers.host !== '127.0.0.1:' + port ||
-          req.headers.origin !== origin
-        )
-          return out({}, 403)
+
         if (path === '/public' && demo) {
           const o = s.orders.find((x) => x.id === b.id)
           if (!o || o.cancelled) throw Error('Checkout unavailable')
@@ -659,22 +766,24 @@ createServer(async (req, res) => {
             paid: o.paid,
           })
         }
-        if (
-          path === '/login' &&
-          e.ADMIN_PASSWORD &&
-          b.password === e.ADMIN_PASSWORD
-        ) {
+        if (path === '/login' || path === '/logout') {
+          const login = path === '/login'
+          const next = login ? team.login(b) : ''
+          if (login && !next) return out({}, 401)
+          team.logout(token)
           res.setHeader(
             'Set-Cookie',
-            'crm=' + session + '; HttpOnly; SameSite=Strict; Path=/',
+            'crm=' +
+              next +
+              '; HttpOnly; SameSite=Strict; Path=/' +
+              (remote ? '; Secure' : '') +
+              (login ? '' : '; Max-Age=0'),
           )
           return out({})
         }
-        if (
-          e.ADMIN_PASSWORD &&
-          !req.headers.cookie?.split('; ').includes('crm=' + session)
-        )
-          return out({}, 401)
+        const user = team.current(token)
+        if (!user) return out({}, 401)
+        if (path === '/whatsapp' && user.role !== 'admin') return out({}, 403)
         if (path === '/whatsapp' && !demo) {
           const get = async (route) => {
             const r = await fetch(
@@ -702,17 +811,33 @@ createServer(async (req, res) => {
         }
         if (path === '/state')
           return out({
-            ...s,
+            ...(user.role === 'admin'
+              ? s
+              : {
+                  demo: s.demo,
+                  customers: s.customers,
+                  orders: s.orders,
+                  globalAutopilot: s.globalAutopilot,
+                  agent: {
+                    provider: s.agent.provider,
+                    autopilot: s.agent.autopilot,
+                    copilot: s.agent.copilot,
+                  },
+                }),
+            user,
+            team: user.role === 'admin' ? team.list() : undefined,
+            canLoadSample:
+              JSON.stringify(s.policyDraft) === JSON.stringify(defaults),
             versions: s.versions.map(({ version, at }) => ({ version, at })),
             products: b.unitPricing
               ? s.products
               : s.products.map(legacyProduct),
-            providers: options(e, keys),
+            providers: user.role === 'admin' ? options(e, keys) : [],
             generating: Array.from(pending.keys()),
             checkout: !!e.CHECKOUT_URL && !!e.CHECKOUT_KEY,
             connected: !!e.EVOLUTION_URL && !!e.EVOLUTION_KEY,
           })
-        if (path === '/action') return out((await action(b)) || {})
+        if (path === '/action') return out((await action(b, user)) || {})
         return out({}, 404)
       } finally {
         save()
@@ -740,11 +865,13 @@ async function replay(state, lines) {
       r.cart ||
       r.checkout ||
       r.unavailable
-    const lookup = !protectedTurn && packLookup(state, c, text)
+    const lookup = !protectedTurn && !d.strategy && packLookup(state, c, text)
     const answer = applyRules(lookup || r, d)
     const model = !protectedTurn && !lookup
     const sends =
-      model || answer.human ? [] : mediaPlan(answer, c, state.policy.guards)
+      model || answer.human
+        ? []
+        : mediaPlan(answer, c, deliveryLimits(state, product))
     out.push({
       turn: text,
       intent: d.intent || 'Default',

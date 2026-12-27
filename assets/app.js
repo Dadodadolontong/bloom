@@ -37,6 +37,7 @@ const pages = [
   'AI Agent',
   'Automations',
   'Settings',
+  'Response times',
 ]
 const icon = (i) =>
   '<svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="' +
@@ -117,8 +118,12 @@ async function api(path, b = {}) {
   })
   const data = await r.json()
   if (r.status === 401) {
+    s = null
+    dialog.close()
     root.innerHTML =
       '<article class="center"><h2>Bloom · Sign in</h2><form data-action="login">' +
+      '<label>Username<input name="username" autocomplete="username" placeholder="admin"></label>' +
+      (path === 'login' ? '<p>Check your username and password.</p>' : '') +
       field('Password', 'password', '', 'password') +
       '<button>Sign in</button></form></article>'
     return null
@@ -337,6 +342,9 @@ function inbox() {
         )
       : '') +
     '</div><b>' +
+    (c.waiting
+      ? 'Waiting ' + duration(Date.now() - c.waiting.since) + ' · '
+      : '') +
     (s.generating.includes(c.id) ? 'Preparing a draft…' : h(c.reason)) +
     '</b><div class="chat">' +
     c.chat
@@ -345,7 +353,8 @@ function inbox() {
           '<div class="bubble ' +
           (m.role === 'customer' ? '' : 'own') +
           '"><small>' +
-          h(m.role) +
+          h(m.actor?.name || m.role) +
+          (m.response ? ' · ' + duration(m.response.elapsed) : '') +
           ' · ' +
           date(m.at) +
           ' ' +
@@ -746,11 +755,15 @@ function productCard(product, index) {
     information +
     '</div></div>' +
     table(['Selling unit', 'Price', 'Stock', 'Reorder cycle'], rows) +
-    '</div></article>'
+    '</div>' +
+    itemPolicy(product) +
+    '</article>'
   )
 }
 function content() {
   switch (page) {
+    case 'Response times':
+      return performancePage()
     case 'Dashboard':
       return dashboard()
     case 'Inbox':
@@ -814,6 +827,7 @@ function content() {
           ? 'Autopilot chats can reply automatically.'
           : 'Automatic replies and reminders are paused for all chats.') +
         '</p><p>Turning this off pauses automatic replies and scheduled reminders for existing and new chats. Manual messages and Copilot drafts remain available. Turning it back on preserves individual chat modes.</p></article>' +
+        teamPanel() +
         '<article class="stack"><h2>Connections</h2><p>Evolution API · ' +
         (s.demo
           ? 'Simulated'
@@ -841,7 +855,7 @@ function content() {
 }
 function render() {
   const extra =
-    page === 'Dashboard'
+    page === 'Dashboard' || page === 'Response times'
       ? '<select aria-label="Period" id="period">' +
         [7, 30, 90]
           .map(
@@ -866,26 +880,38 @@ function render() {
     icon(5) +
     '</i>Bloom</div>' +
     pages
-      .map(
-        (x, i) =>
-          (i === 0
-            ? '<small>WORKSPACE</small>'
-            : i === 5
-              ? '<small>MANAGEMENT</small>'
-              : '') + btn(icon(i) + x, 'nav:' + x, x === page ? 'active' : ''),
+      .map((x, i) =>
+        s.user?.role === 'cs' &&
+        !['Inbox', 'Customers', 'Orders', 'Response times'].includes(x)
+          ? ''
+          : (i === 0
+              ? '<small>WORKSPACE</small>'
+              : i === 5
+                ? '<small>MANAGEMENT</small>'
+                : '') +
+            btn(icon(i) + x, 'nav:' + x, x === page ? 'active' : ''),
       )
       .join('') +
-    '<footer class="row"><span class="avatar">AD</span><div>Admin<br><small>Sales team</small></div></footer></aside><main><header><form data-action="search"><input name="query" placeholder="Search customers…" value="' +
+    '<footer class="row"><span class="avatar">' +
+    h(s.user?.name.slice(0, 2)) +
+    '</span><div>' +
+    h(s.user?.name) +
+    '<br><small>' +
+    h(s.user?.role) +
+    '</small></div></footer></aside><main><header><form data-action="search"><input name="query" placeholder="Search customers…" value="' +
     h(search) +
     '"></form><span class="push">' +
-    (!s.globalAutopilot ? btn('Autopilot off', 'nav:Settings', 'pill') : '') +
+    (!s.globalAutopilot && s.user?.role !== 'cs'
+      ? btn('Autopilot off', 'nav:Settings', 'pill')
+      : '') +
     pill(
       s.demo ? 'Demo workspace' : 'Live workspace',
       s.demo ? 'purple' : 'green',
     ) +
     '</span>' +
     btn(icon(9) + 'New customer', 'add', 'primary') +
-    '</header><section><div class="row" style="margin-bottom:20px"><div><h1>' +
+    (!s.demo ? btn('Sign out', 'logout', 'link') : '') +
+    '</header><section><div id="cs-banner" aria-live="polite"></div><div class="row" style="margin-bottom:20px"><div><h1>' +
     page +
     '</h1>' +
     (page === 'Dashboard'
@@ -896,6 +922,12 @@ function render() {
     '</div>' +
     content() +
     '</section></main>'
+  showQueue(
+    s.customers
+      .filter((c) => c.waiting?.event)
+      .map((c) => ({ id: c.id, name: c.name, ...c.waiting }))
+      .sort((a, b) => a.assigned - b.assigned),
+  )
   const chat = document.querySelector('.chat')
   if (chat) chat.scrollTop = chat.scrollHeight
 }
@@ -921,6 +953,19 @@ async function refresh() {
   }
   s = await api('state', { unitPricing: true })
   if (!s) return
+  if (location.hash.startsWith('#chat=')) {
+    const target = location.hash.slice(6)
+    if (client(target)) {
+      id = target
+      page = 'Inbox'
+    }
+    history.replaceState(null, '', location.pathname)
+  }
+  if (
+    s.user?.role === 'cs' &&
+    !['Inbox', 'Orders', 'Customers', 'Response times'].includes(page)
+  )
+    page = 'Inbox'
   id ??= s.customers[0]?.id
   render()
 }
@@ -986,6 +1031,16 @@ document.onclick = (e) => {
   if (!cmd) return
   perform(async () => {
     const [a, v] = cmd.split(':')
+    if (a === 'logout') {
+      await api('logout', {})
+      location.reload()
+      return
+    }
+    if (a === 'staffEditor') return staffEditor(v)
+    if (a === 'alerts') {
+      if ('Notification' in window) await Notification.requestPermission()
+      return render()
+    }
     if (a === 'globalAutopilot') {
       await action({ action: a, enabled: !s.globalAutopilot })
       return refresh()
@@ -1153,8 +1208,9 @@ document.onsubmit = (e) => {
     if (a === 'search') {
       page = 'Customers'
       search = b.query
-    } else if (a === 'login') await api('login', b)
-    else {
+    } else if (a === 'login') {
+      if (!(await api('login', b))) return
+    } else {
       if (a.startsWith('product')) {
         if (a.length > 7) b.index = Number(a.slice(7))
         a = 'product'
@@ -1214,8 +1270,20 @@ document.onsubmit = (e) => {
         return
       }
     }
+    const item = form.closest('.item-policy')?.dataset.item
     dialog.close()
     await refresh()
+    if (item) {
+      const panel = Array.from(document.querySelectorAll('.item-policy')).find(
+        (el) => el.dataset.item === item,
+      )
+      if (panel) {
+        panel.open = true
+        panel.querySelectorAll(':scope > details')[a === 'rule' ? 1 : 0].open =
+          true
+        panel.scrollIntoView({ block: 'nearest' })
+      }
+    }
   })
 }
 perform(refresh)
@@ -1236,13 +1304,27 @@ function policyPanel() {
   const d = s.policyDraft
   if (!d) return ''
   return (
-    '<article><h2>Agent configuration</h2><p>Save each section as a draft. Publish to apply all saved changes.</p><details><summary>Identity and instructions</summary><form data-action="instructions">' +
+    '<article><h2>Agent configuration</h2><p>Aturan umum berlaku untuk semua produk atau satu kategori. Atur aturan khusus di Products → Product AI rules.</p><p>Simpan setiap bagian sebagai draf. Uji di Playground sebelum memilih Publish saved draft. Hanya pengaturan yang diterbitkan yang digunakan untuk membalas pelanggan.</p>' +
+    (s.canLoadSample
+      ? '<form data-action="sampleDraft"><button>Muat contoh Bahasa Indonesia</button></form>'
+      : '') +
+    '<details><summary>Identity and instructions</summary><p>Atur cara AI berbicara. Contoh percakapan menunjukkan gaya jawaban, bukan fakta produk. Harga dan foto diambil dari katalog.</p><form data-action="instructions">' +
     Object.entries(d.instructions)
       .map(
         ([k, v]) =>
           '<label>' +
-          h(k.replace(/([A-Z])/g, ' $1')) +
-          '<textarea maxlength="3000" name="' +
+          h(
+            {
+              identity: 'Identitas dan peran',
+              voice: 'Bahasa dan gaya bicara',
+              address: 'Sapaan pelanggan',
+              length: 'Panjang jawaban',
+              priorities: 'Prioritas penjualan',
+              followUp: 'Pertanyaan lanjutan',
+              examples: 'Contoh percakapan',
+            }[k] || k,
+          ) +
+          '<textarea rows="4" maxlength="3000" name="' +
           h(k) +
           '">' +
           h(v) +
@@ -1259,13 +1341,15 @@ function policyPanel() {
 function publication() {
   const versions = s.versions || []
   return (
-    '<details><summary>Playground · compare policies</summary><p>Enter one synthetic customer turn per line. This compares routing and catalog replies offline. Use Preview reply below for model wording. Review ends a scenario.</p><form data-action="compare"><textarea name="scenario" required rows="5">' +
+    '<details><summary>Playground · compare policies</summary><p>Masukkan satu pesan pelanggan per baris. Bandingkan aturan aktif dan draf tanpa mengirim WhatsApp. Pengalihan ke staf mengakhiri simulasi. Untuk mencoba bahasa AI, pilih Saved draft di Preview reply.</p><form data-action="compare"><textarea name="scenario" required rows="5">' +
     h(
       [
         'Ada produk apa saja?',
         s.products[0]?.name || 'Harga?',
         'Harga?',
-        'Bisa untuk ibu hamil?',
+        'Manfaatnya apa?',
+        'Saya bingung pilih kemasan',
+        'Ada harga grosir?',
       ].join('\n'),
     ) +
     '</textarea><button>Compare decisions</button></form><div id="comparison" aria-live="polite"></div></details><details><summary>Version history · v' +
@@ -1342,45 +1426,94 @@ function showComparison(r) {
   ).join('')
 }
 
-function guardPanel(g) {
+function itemPolicy(p) {
+  const draft = s.policyDraft
+  if (!draft || !p.id) return ''
+  const local = (policy) => [
+    policy.productGuards?.[p.id],
+    policy.rules.filter((r) => r.scope === p.id),
+  ]
+  const [g, rules] = local(draft)
+  const changed =
+    JSON.stringify(local(s.policy)) !== JSON.stringify(local(draft))
+  return (
+    '<details class="item-policy" data-item="' +
+    h(p.id) +
+    '"><summary>Product AI rules · ' +
+    (g ? 'Guardrails + ' : '') +
+    rules.length +
+    ' playbook' +
+    (rules.length === 1 ? '' : 's') +
+    ' ' +
+    (changed ? pill('Unpublished changes', 'purple') : '') +
+    '</summary><p>Aturan ini hanya berlaku untuk <b>' +
+    h(p.name) +
+    '</b>. Aturan umum tetap berlaku. Simpan setiap bagian, lalu uji dan terbitkan seluruh draf di AI Agent.</p>' +
+    guardPanel(g || { review: 'no' }, p) +
+    playbooks(rules, p) +
+    btn('Review draft in AI Agent', 'nav:AI Agent', 'link') +
+    '</details>'
+  )
+}
+function guardPanel(g, p) {
   if (!g) return ''
   return (
-    '<details><summary>Guardrails and escalation</summary><p>Medical topics, complaints and human requests always require review.</p><form data-action="guards">' +
+    '<details><summary>Guardrails and escalation</summary><p>Frasa di bawah memicu pengalihan ke staf jika muncul dalam pesan pelanggan. Alasan hanya terlihat oleh tim. Pertanyaan medis, keluhan, dan permintaan staf tetap diperiksa.</p>' +
+    (p
+      ? '<p>Kosongkan batas untuk mengikuti aturan umum. Batas produk hanya dapat memperketat aturan umum.</p><form data-action="itemGuards"><input type="hidden" name="productId" value="' +
+        h(p.id) +
+        '">'
+      : '<form data-action="guards">') +
     Object.entries({
-      topics: 'Restricted phrases, comma separated',
-      examples: 'Escalation examples, one literal phrase per line',
-      reason: 'Internal handoff reason',
-      media: 'Max photos per reply (0–20)',
-      cooldown: 'Repeat photo cooldown in seconds (0–86400)',
-      delay: 'Delay between messages in ms (500–30000)',
+      topics: 'Frasa pemicu, pisahkan dengan koma',
+      examples: 'Contoh pesan pemicu, satu frasa persis per baris',
+      reason: 'Alasan pengalihan untuk staf',
+      media: 'Batas foto per balasan (0–20)',
+      cooldown: 'Jeda pengiriman ulang foto yang sama dalam detik (0–86400)',
+      delay: 'Jeda antarpesan dalam milidetik (500–30000)',
     })
       .map(
         ([k, label]) =>
           '<label>' +
           label +
-          (typeof g[k] === 'number'
-            ? '<input type="number" required name="' +
+          (['media', 'delay', 'cooldown'].includes(k)
+            ? '<input type="number" ' +
+              (p
+                ? 'placeholder="Umum · ' + h(s.policyDraft.guards[k]) + '"'
+                : 'required') +
+              ' name="' +
               k +
               '" value="' +
-              g[k] +
+              h(g[k]) +
               '">'
             : '<textarea name="' + k + '">' + h(g[k]) + '</textarea>') +
           '</label>',
       )
       .join('') +
-    '<label>Require review for every sales turn<select name="review"><option value="no">No</option><option value="yes" ' +
+    '<label>Minta staf memeriksa semua percakapan penjualan<select name="review"><option value="no">Tidak</option><option value="yes" ' +
     (g.review === 'yes' ? 'selected' : '') +
-    '>Yes</option></select></label><button>Save guardrails draft</button></form></details>'
+    '>Ya</option></select></label>' +
+    (p && s.policyDraft.productGuards?.[p.id]
+      ? '<label><input type="checkbox" name="remove"> Hapus aturan tambahan produk ini</label>'
+      : '') +
+    '<button>Save guardrails draft</button></form></details>'
   )
 }
 
-function playbooks(rules = []) {
+function playbooks(rules = [], product) {
+  rules = rules.filter((r) =>
+    product
+      ? r.scope === product.id
+      : r.scope === 'global' || r.scope.startsWith('category/'),
+  )
   const scopes = new Map([
-    ['global', 'All products'],
+    ['global', 'Semua produk'],
     ...s.products
       .filter((p) => p.category)
-      .map((p) => ['category/' + p.category, 'Category · ' + p.category]),
-    ...s.products.map((p) => [p.id, p.name]),
+      .map((p) => ['category/' + p.category, 'Kategori · ' + p.category]),
+    ...rules
+      .filter((r) => r.scope.startsWith('category/'))
+      .map((r) => [r.scope, 'Kategori · ' + r.scope.slice(9)]),
   ])
   const select = (key, options, v) =>
     '<select name="' +
@@ -1401,7 +1534,7 @@ function playbooks(rules = []) {
   return (
     '<details><summary>Sales playbooks (' +
     rules.length +
-    ')</summary><p>Use comma-separated phrases. Leave blank to match every turn in scope. Restrictions accumulate. Conflicting actions require review.</p>' +
+    ')</summary><p>Pisahkan frasa pemicu dengan koma. Jika kosong, aturan berlaku untuk semua pesan dalam cakupan tersebut. Jika tindakan bertentangan, staf akan meninjau pesan.</p>' +
     [...rules, {}]
       .map(
         (r) =>
@@ -1409,23 +1542,56 @@ function playbooks(rules = []) {
           h(r.intent || 'Add a playbook') +
           '</summary><form data-action="rule"><input type="hidden" name="ruleId" value="' +
           h(r.id || '') +
-          '"><label>Scope' +
-          select('scope', scopes, r.scope) +
-          '</label><label>Action' +
+          '"><label>Cakupan' +
+          (product
+            ? '<input type="hidden" name="scope" value="' +
+              h(product.id) +
+              '"><strong>' +
+              h(product.name) +
+              '</strong>'
+            : select('scope', scopes, r.scope)) +
+          '</label><label>Jumlah kemasan tersedia' +
+          select(
+            'availability',
+            [
+              ['any', 'Semua kondisi'],
+              ['single', 'Satu pilihan'],
+              ['multiple', 'Beberapa pilihan'],
+            ],
+            r.availability || 'any',
+          ) +
+          '</label><label>Tindakan' +
           select(
             'effect',
-            ['respond', 'review', 'clarify', 'text only', 'no comparison'].map(
-              (x) => [x, x],
-            ),
+            [
+              'respond',
+              'guide',
+              'budget',
+              'review',
+              'clarify',
+              'text only',
+              'no comparison',
+            ].map((x) => [
+              x,
+              {
+                respond: 'Jawab sesuai panduan',
+                guide: 'AI membantu memilih sesuai stok',
+                budget: 'AI menanggapi keberatan harga',
+                review: 'Alihkan ke staf',
+                clarify: 'Kirim pertanyaan klarifikasi',
+                'text only': 'Kirim teks tanpa foto',
+                'no comparison': 'Tanpa rekomendasi paling hemat',
+              }[x],
+            ]),
             r.effect,
           ) +
           '</label>' +
           Object.entries({
-            intent: 'Intent name',
-            phrases: 'Trigger phrases',
-            instructions: 'Response guidance',
-            fallback: 'Approved clarification',
-            reason: 'Review reason',
+            intent: 'Tujuan aturan',
+            phrases: 'Frasa pemicu, pisahkan dengan koma',
+            instructions: 'Panduan jawaban untuk AI',
+            fallback: 'Pesan tetap (hanya untuk tindakan klarifikasi langsung)',
+            reason: 'Alasan pengalihan untuk staf',
           })
             .map(
               ([k, l]) =>
@@ -1445,5 +1611,243 @@ function playbooks(rules = []) {
       )
       .join('') +
     '</details>'
+  )
+}
+
+function duration(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  if (ms < 1000) return '<1s'
+  return (
+    (seconds >= 3600 ? Math.floor(seconds / 3600) + 'h ' : '') +
+    (seconds >= 60 ? (Math.floor(seconds / 60) % 60) + 'm ' : '') +
+    (seconds % 60) +
+    's'
+  )
+}
+function teamPanel() {
+  return (
+    '<article><div class="row"><h2>CS staff</h2>' +
+    btn('Add staff', 'staffEditor', 'primary push') +
+    '</div><p>Each enabled recipient gets a WhatsApp alert for a handoff and each new message in Human mode. Staff reply in the Bloom Inbox to record their response time.</p>' +
+    table(
+      ['Staff', 'Username', 'WhatsApp', 'Account', 'Alerts', ''],
+      (s.team || []).map((u) => [
+        h(u.name),
+        h(u.username),
+        h('+' + u.phone),
+        u.enabled ? 'Active' : 'Disabled',
+        u.alerts && u.enabled ? 'On' : 'Off',
+        btn('Edit', 'staffEditor:' + u.id),
+      ]),
+    ) +
+    '</article>'
+  )
+}
+function staffEditor(key) {
+  const u = s.team.find((x) => x.id === key) || {}
+  modal(
+    key ? 'Edit staff' : 'Add CS staff',
+    '<input type="hidden" name="userId" value="' +
+      h(u.id) +
+      '">' +
+      field('Full name', 'name', u.name) +
+      field('Username', 'username', u.username) +
+      field('WhatsApp with country code', 'phone', u.phone, 'tel') +
+      '<label>' +
+      (key
+        ? 'New password (leave blank to keep)'
+        : 'Password (12+ characters)') +
+      '<input autocomplete="new-password" type="password" name="password" minlength="12" ' +
+      (key ? '' : 'required') +
+      '></label><label><input type="checkbox" name="enabled" ' +
+      (u.enabled !== false ? 'checked' : '') +
+      '> Active login</label><label><input type="checkbox" name="alerts" ' +
+      (u.alerts !== false ? 'checked' : '') +
+      '> WhatsApp alerts</label><p>Verify the number before saving. Editing an account signs it out.</p>',
+    'staffAccount',
+  )
+}
+let lastEvents = new Set()
+function showQueue(list) {
+  const notice = document.querySelector('#cs-banner')
+  if (!notice) return
+  notice.innerHTML = list.length
+    ? '<div class="cs-wait"><b>' +
+      list.length +
+      ' awaiting CS</b>' +
+      list
+        .slice(0, 3)
+        .map((x) =>
+          btn(
+            h(x.name) +
+              ' · ' +
+              h(x.kind) +
+              ' · ' +
+              duration(Date.now() - x.assigned),
+            'chat:' + x.id,
+          ),
+        )
+        .join('') +
+      btn('View queue', 'nav:Response times', 'link') +
+      '</div>'
+    : ''
+  document.title = (list.length ? '(' + list.length + ') ' : '') + 'Bloom CRM'
+  for (const x of list)
+    if (
+      !lastEvents.has(x.event) &&
+      document.hidden &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      try {
+        const alertBox = new Notification('Bloom · ' + x.kind, {
+          body: 'A customer is waiting for staff.',
+          tag: x.id,
+        })
+        alertBox.onclick = () => {
+          window.focus()
+          location.hash = 'chat=' + x.id
+          perform(refresh)
+        }
+      } catch {
+        /* Desktop alerts are optional. */
+      }
+    }
+  lastEvents = new Set(list.map((x) => x.event))
+}
+let checking = false
+setInterval(async () => {
+  if (!s || checking || busy || !document.querySelector('#cs-banner')) return
+  checking = true
+  try {
+    const r = await api('cs-queue', {})
+    if (r && !busy && s) showQueue(r)
+  } catch {
+    /* Retry automatically. */
+  } finally {
+    checking = false
+  }
+}, 4000)
+function performancePage() {
+  const now = Date.now()
+  const pending = s.customers
+    .filter((c) => c.waiting)
+    .sort((a, b) => a.waiting.since - b.waiting.since)
+  const records = s.customers
+    .flatMap((c) =>
+      c.chat
+        .filter((m) => m.response && m.response.at >= now - period * day)
+        .map((m) => ({
+          ...m.response,
+          customer: c,
+          name: m.actor?.name || 'AI agent',
+          id: m.actor?.id || 'ai',
+          role: m.role,
+        })),
+    )
+    .sort((a, b) => b.at - a.at)
+  const groups = new Map()
+  for (const r of records) {
+    if (!groups.has(r.id)) groups.set(r.id, [])
+    groups.get(r.id).push(r)
+  }
+  const summary = (name, rows) => {
+    const times = rows.map((x) => x.handling).sort((a, b) => a - b)
+    const avg = (xs) =>
+      xs.length ? duration(xs.reduce((a, b) => a + b, 0) / xs.length) : '—'
+    return [
+      h(name),
+      rows.length,
+      avg(rows.map((x) => x.elapsed)),
+      avg(times),
+      times.length ? duration(times[Math.ceil(times.length * 0.9) - 1]) : '—',
+      rows.filter((x) => x.assigned).length,
+    ]
+  }
+  const stat = [
+    summary('AI agent', groups.get('ai') || []),
+    summary(
+      'Human team',
+      records.filter((r) => r.role === 'staff'),
+    ),
+  ]
+  for (const [key, rows] of groups)
+    if (key !== 'ai') stat.push(summary('↳ ' + rows[0].name, rows))
+  return (
+    '<article><div class="row"><h2>Awaiting first reply</h2>' +
+    btn('Refresh', 'nav:Response times', 'push') +
+    ('Notification' in window && Notification.permission === 'default'
+      ? btn('Desktop alerts', 'alerts')
+      : '') +
+    '</div>' +
+    table(
+      [
+        'Customer',
+        'Mode',
+        'Messages',
+        'Total wait',
+        'CS wait',
+        'WhatsApp alerts',
+        '',
+      ],
+      pending.map((c) => {
+        const w = c.waiting
+        return [
+          h(c.name),
+          h(c.mode),
+          w.count,
+          duration(now - w.since),
+          w.assigned ? duration(now - w.assigned) : '—',
+          w.event
+            ? h(
+                w.notifications
+                  .map((n) => n.user + ' · ' + n.state)
+                  .join(', ') || 'No recipients',
+              )
+            : '—',
+          btn('Open', 'chat:' + c.id),
+        ]
+      }),
+    ) +
+    '</article><article><h2>First response performance</h2><p>Customer wait starts at the first unanswered message. Staff time starts at handoff, or at the first message for direct replies. P90 is the time within which 90% of replies were sent.</p>' +
+    table(
+      [
+        'Responder',
+        'Replies',
+        'Avg customer wait',
+        'Avg agent time',
+        'P90 agent time',
+        'Staff handoffs',
+      ],
+      stat,
+    ) +
+    '</article><article><h2>Reply history</h2><p>Latest 100 replies sent through Bloom. Additional messages before a reply share the original timer.</p>' +
+    table(
+      [
+        'Sent',
+        'Customer',
+        'Responder',
+        'Messages',
+        'First inbound',
+        'CS handoff',
+        'Customer wait',
+        'Agent time',
+        '',
+      ],
+      records
+        .slice(0, 100)
+        .map((x) => [
+          h(new Date(x.at).toLocaleString()),
+          h(x.customer.name),
+          h(x.name),
+          x.count,
+          h(new Date(x.since).toLocaleString()),
+          x.assigned ? h(new Date(x.assigned).toLocaleString()) : '—',
+          duration(x.elapsed),
+          duration(x.handling),
+          btn('Open', 'chat:' + x.customer.id),
+        ]),
+    ) +
+    '</article>'
   )
 }

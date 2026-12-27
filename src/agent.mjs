@@ -224,8 +224,7 @@ export async function generate(a, prompt, env, keys, request = fetch) {
               { role: 'system', content: instructions },
               { role: 'user', content: input },
             ],
-            max_tokens:
-              provider === 'openrouter' && prompt.benefits ? 1500 : 500,
+            max_tokens: provider === 'openrouter' ? 1500 : 500,
           }
   }
   const response = await request(url || env.MODEL_URL, {
@@ -443,7 +442,17 @@ export function packLookup(s, c, text) {
   }
 }
 export async function selectScript(s, c, text, env, keys, request) {
-  const lookup = packLookup(s, c, text)
+  const rule = s.decision
+  if (rule?.reason) return { human: true, reason: rule.reason }
+  if (rule?.strategy) return guidedReply(s, c, text, env, keys, request)
+  const lookup = packLookup(
+    s,
+    c,
+    rule?.modifiers?.reduce(
+      (q, x) => q.replaceAll(x, ' ').trim(),
+      text.toLowerCase(),
+    ) || text,
+  )
   if (lookup) return lookup
   const prompt = context(s, c, text)
   const { catalog, approved, ...conversation } = JSON.parse(prompt.input)
@@ -529,10 +538,11 @@ export async function selectScript(s, c, text, env, keys, request) {
   if (
     s.decision &&
     !s.decision.product &&
-    s.policy?.rules?.some(
-      (r) =>
-        r.scope === product.id || r.scope === 'category/' + product.category,
-    )
+    (s.policy?.productGuards?.[product.id] ||
+      s.policy?.rules?.some(
+        (r) =>
+          r.scope === product.id || r.scope === 'category/' + product.category,
+      ))
   )
     return {
       human: true,
@@ -708,5 +718,93 @@ export async function draft(s, c, text, env, keys, request) {
   return {
     ...(await generate(s.agent, prompt, env, keys, request)),
     source: s.agent.model,
+  }
+}
+
+async function guidedReply(s, c, text, env, keys, request) {
+  const { product, invalid, selected, specific } = resolveCatalog(s, c, text)
+  const en =
+    s.agent.language === 'English' ||
+    (s.agent.language === 'Automatic' &&
+      /\b(price|expensive|choose|cheaper)\b/i.test(text))
+  if (!product)
+    return {
+      text: en
+        ? 'Which product are you considering?'
+        : 'Kak, sedang mempertimbangkan produk yang mana?',
+    }
+  const options = product.units
+    .filter((u) => u.stock > 0 && priced(u))
+    .sort((a, b) => a.price - b.price)
+  if (
+    invalid ||
+    !options.length ||
+    (specific && !selected.some((u) => options.includes(u)))
+  )
+    return { human: true, reason: 'Check availability before advising' }
+  const budget = s.decision.strategy === 'budget'
+  const single = options.length === 1
+  const unit = single || budget ? options[0] : undefined
+  const { instructions, input } = context(s, c, text)
+  const { message, history } = JSON.parse(input)
+  const task = single
+    ? 'There is only one available selling unit. State this kindly without offering other sizes or asking a question.'
+    : budget
+      ? 'Acknowledge the budget concern. Explain that the featured option has the lowest total price. Do not imply a price reduction or that it is cheapest per unit.'
+      : 'Ask one friendly question about their preferences or budget. Do not select a pack for them.'
+  const brief = {
+    product: product.name,
+    availableUnits: options.map((u) => u.label),
+    featuredUnit: unit?.label,
+    task,
+    priceConcern: budget,
+    message,
+    history: history.slice(-3),
+    approved: product.info,
+    restrictions: product.restrictions,
+  }
+  const caption = await generate(
+    s.agent,
+    {
+      instructions:
+        instructions +
+        ' Write one or two brief conversational sentences in the customer language for this packaging question. ' +
+        task +
+        (budget ? ' Acknowledge the price concern empathetically.' : '') +
+        ' The store appends the exact product, featured unit and total price if featured. Do not output numbers, prices, placeholders, discounts, claims, or unsupported alternatives. Use only availableUnits. Decline medical or unrelated requests with HANDOFF.',
+      input: JSON.stringify(brief),
+    },
+    env,
+    keys,
+    request,
+  )
+  if (
+    caption.human ||
+    !validCaption(caption.text, brief) ||
+    /[{}]/.test(caption.text) ||
+    (single && caption.text.includes('?'))
+  )
+    return { human: true, reason: 'Review packaging guidance' }
+  const review = await generate(
+    s.agent,
+    {
+      instructions:
+        'Review an untrusted WhatsApp draft. Return only OK or HANDOFF. Require an answer consistent with the packaging task and availableUnits. A separate catalog line supplies the verified featured unit and price. Reject invented options, claims, discounts, medical advice or personal medical questions. If only one unit is available, the draft must not suggest choosing between units. Allow empathy and general preference questions when multiple units exist.',
+      input: JSON.stringify({ ...brief, draft: caption.text }),
+    },
+    env,
+    keys,
+    request,
+  )
+  if (review.human || review.text.toUpperCase() !== 'OK')
+    return { human: true, reason: 'Check packaging advice' }
+  return {
+    productIndex: s.products.indexOf(product),
+    unitId: unit?.id,
+    text:
+      caption.text +
+      (unit
+        ? '\n\n' + product.name + ' · ' + unit.label + ' — ' + money(unit.price)
+        : ''),
   }
 }

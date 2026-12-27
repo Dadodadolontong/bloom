@@ -855,3 +855,48 @@ article details textarea {
   margin: 0 0 10px;
   color: #6447ca;
 }
+
+.cs-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  background: #fff5da;
+  color: #704100;
+  border: 1px solid #f4d894;
+  border-radius: 14px;
+}
+.cs-wait button {
+  font-size: 13px;
+  padding: 7px 10px;
+}
+aside footer {
+  overflow-wrap: anywhere;
+}
+dialog form[data-action='staffAccount'] {
+  max-height: 72vh;
+  overflow: auto;
+}
+
+article .item-policy {
+  padding: 0 22px;
+  margin: 0;
+  background: #fafaff;
+}
+article .item-policy[open] {
+  padding-bottom: 18px;
+}
+.item-policy > summary {
+  color: #5341b8;
+}
+.item-policy form {
+  max-width: 780px;
+}
+.item-policy textarea {
+  width: 100%;
+}
+.item-policy summary {
+  overflow-wrap: anywhere;
+}

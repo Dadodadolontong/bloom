@@ -2,3 +2,6 @@ node_modules/
 *.sqlite*
 .env*
 /preview.png
+
+/.codex-attachments/
+/reports/

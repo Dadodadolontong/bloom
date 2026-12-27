@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 test('authenticated Evolution events, replay, checkout, payment and takeover', async () => {
@@ -60,6 +60,7 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     env: {
       ...process.env,
       PORT: '44178',
+      PUBLIC_ORIGIN: 'https://crm.example.test',
       DB_FILE: ':memory:',
       LIVE: '1',
       INSTANCE: 'test',
@@ -76,6 +77,33 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
   })
   try {
     await once(child.stdout, 'data')
+    const proxy = (host, site) =>
+      new Promise((resolve, reject) => {
+        const req = request(
+          origin + '/login',
+          {
+            method: 'POST',
+            headers: { host, origin: site, 'content-type': 'application/json' },
+          },
+          (res) => {
+            res.resume()
+            resolve(res)
+          },
+        )
+        req.on('error', reject)
+        req.end(JSON.stringify({ password: 'sample' }))
+      })
+    const domain = 'crm.example.test'
+    const login = await proxy(domain, 'https://' + domain)
+    assert.equal(login.statusCode, 200)
+    assert.match(login.headers['set-cookie'][0], /; Secure/)
+    for (const [host, site] of [
+      [domain, 'http://' + domain],
+      [domain, 'https://other.example.test'],
+      ['other.example.test', 'https://' + domain],
+      [domain, origin],
+    ])
+      assert.equal((await proxy(host, site)).statusCode, 403)
     let cookie = ''
     const api = (path, body = {}, authorization = 'Bearer sample') =>
       fetch(origin + '/' + path, {
@@ -255,6 +283,71 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     await api('action', { action: 'mode', id, mode: 'Human' })
     await new Promise((r) => setTimeout(r, 950))
     assert.equal(sent.length, 7)
+    const adminCookie = cookie
+    const staff = {
+      action: 'staffAccount',
+      name: 'Sample Agent',
+      username: 'agent.one',
+      password: 'synthetic test password',
+      phone: '620000000099',
+      enabled: 'on',
+      alerts: 'on',
+    }
+    assert.equal((await api('action', staff)).status, 200)
+    const { team } = await state()
+    assert.equal(team.length, 1)
+    assert.equal(team[0].digest, undefined)
+    assert.equal(team[0].password, undefined)
+    await api('action', { action: 'mode', mode: 'Autopilot', id })
+    await api('evolution', event('handoff', 'admin'))
+    await api('evolution', event('handoff', 'admin'))
+    await api('evolution', event('follow-up', 'Are you there?'))
+    for (let i = 0; i < 50 && sent.length < 9; i++)
+      await new Promise((r) => setTimeout(r, 20))
+    assert.equal(sent.length, 9)
+    assert.equal(sent[7][1].number, staff.phone)
+    assert.match(sent[7][1].text, /dialihkan/)
+    assert.match(sent[8][1].text, /Pesan baru/)
+    assert.ok(!sent[8][1].text.includes('Are you there'))
+    const staffLogin = await api('login', {
+      username: staff.username,
+      password: staff.password,
+    })
+    const staffCookie = staffLogin.headers.get('set-cookie').split(';')[0]
+    cookie = staffCookie
+    const waiting = await (await api('cs-queue')).json()
+    assert.equal(waiting[0].count, 2)
+    assert.equal((await state()).team, undefined)
+    assert.equal((await state()).user.id, team[0].id)
+    assert.equal((await api('action', staff)).status, 400)
+    assert.equal((await api('whatsapp')).status, 403)
+    await api('action', { action: 'send', id, text: 'Happy to help' })
+    const messages = (await state()).customers[0].chat
+    assert.ok(messages.some((m) => m.role === 'agent' && m.response))
+    assert.equal(messages.at(-1).actor.id, team[0].id)
+    assert.equal(messages.at(-1).response.count, 2)
+    assert.deepEqual(await (await api('cs-queue')).json(), [])
+    cookie = (await api('login', { password: 'sample' })).headers
+      .get('set-cookie')
+      .split(';')[0]
+    assert.notEqual(cookie, adminCookie)
+    await api('action', {
+      ...staff,
+      userId: team[0].id,
+      enabled: '',
+      password: '',
+    })
+    cookie = staffCookie
+    assert.equal((await api('state')).status, 401)
+    assert.equal(
+      (
+        await api('login', {
+          username: staff.username,
+          password: staff.password,
+        })
+      ).status,
+      401,
+    )
   } finally {
     child.kill()
     mock.close()

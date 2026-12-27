@@ -52,6 +52,12 @@ services:
       - sessions:/evolution/instances
   crm:
     image: node:22-alpine
+    hostname: ban-bloom
+    networks:
+      default:
+        aliases: [ban-bloom]
+      cloudflare-net:
+        aliases: [ban-bloom]
     restart: unless-stopped
     working_dir: /app
     command: ["node","src/server.mjs"]
@@ -64,6 +70,7 @@ services:
     environment:
       LIVE: "1"
       PORT: "4318"
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
       BIND_ADDRESS: 0.0.0.0
       DB_FILE: /data/live.sqlite
       INSTANCE: bloom
@@ -79,6 +86,10 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       HF_TOKEN: ${HF_TOKEN:-}
+networks:
+  # Shared with the cloudflared container, which is managed outside this project
+  cloudflare-net:
+    external: true
 volumes:
   pg:
   sessions:

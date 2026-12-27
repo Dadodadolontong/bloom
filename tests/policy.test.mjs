@@ -125,3 +125,83 @@ test('rollback appends independent versions and rejects missing scopes', () => {
   assert.throws(() => publish(s))
   assert.throws(() => publish(s, 33))
 })
+
+import { seedIndonesianDraft } from '../src/policy.mjs'
+test('Indonesian examples affect only an untouched draft and never replace edits', async () => {
+  const s = {
+    policy: structuredClone(defaults),
+    policyDraft: structuredClone(defaults),
+    products: [],
+  }
+  seedIndonesianDraft(s)
+  assert.deepEqual(s.policy, defaults)
+  const preview = { ...s, policy: s.policyDraft }
+  assert.ok((await reply(preview, {}, 'Paket hilang')).human)
+  assert.equal(decision(preview, {}, 'Manfaatnya apa?').textOnly, true)
+  assert.match(
+    decision(preview, {}, 'Ada harga grosir?').reason,
+    /Tim penjualan/,
+  )
+  s.policyDraft.instructions.voice = 'edited'
+  assert.throws(() => seedIndonesianDraft(s))
+  assert.equal(s.policyDraft.instructions.voice, 'edited')
+})
+
+import { saveProductGuards, deliveryLimits } from '../src/policy.mjs'
+test('product guardrails and playbooks follow product identity, drafts and rollback', async () => {
+  const s = seed(false)
+  s.products = [
+    {
+      id: 'a',
+      name: 'Sample A',
+      aliases: 'Alpha',
+      units: [{ id: 'x', label: 'Box', price: 500, stock: 2 }],
+    },
+    {
+      id: 'b',
+      name: 'Sample B',
+      units: [{ id: 'y', label: 'Tin', price: 600, stock: 2 }],
+    },
+  ]
+  s.policy = structuredClone(defaults)
+  s.policy.guards.topics = 'common issue'
+  s.policyDraft = structuredClone(s.policy)
+  snapshot(s)
+  const c = { lastProduct: 0, chat: [] }
+  const data = {
+    productId: 'a',
+    topics: 'fragile',
+    examples: 'damaged lid',
+    review: 'no',
+    reason: 'Local hold',
+    media: '1',
+    cooldown: '1',
+    delay: '900',
+  }
+  saveProductGuards(s, data)
+  changeRule(s, {
+    scope: 'a',
+    intent: 'Local rule',
+    effect: 'text only',
+    phrases: 'quote',
+  })
+  assert.ok(!(await reply(s, c, 'fragile')).sensitive)
+  publish(s)
+  assert.equal((await reply(s, c, 'fragile')).reason, 'Local hold')
+  assert.equal((await reply(s, {}, 'Alpha fragile')).reason, 'Local hold')
+  assert.ok(!(await reply(s, c, 'Sample B fragile')).sensitive)
+  assert.ok((await reply(s, c, 'Sample B common issue')).sensitive)
+  assert.equal(decision(s, c, 'quote').textOnly, true)
+  assert.equal(decision(s, c, 'Sample B quote').textOnly, false)
+  assert.deepEqual(deliveryLimits(s, s.products[0]), {
+    ...s.policy.guards,
+    media: 1,
+    delay: 900,
+  })
+  assert.equal(deliveryLimits(s, s.products[1]), s.policy.guards)
+  assert.throws(() => saveProductGuards(s, { ...data, productId: 'missing' }))
+  saveProductGuards(s, { productId: 'a', remove: 'on' })
+  assert.ok((await reply(s, c, 'fragile')).sensitive)
+  publish(s, 1)
+  assert.ok(!(await reply(s, c, 'fragile')).sensitive)
+})

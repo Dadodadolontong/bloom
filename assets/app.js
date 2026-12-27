@@ -1240,6 +1240,7 @@ function policyPanel() {
       .join('') +
     '<button>Save instructions draft</button></form></details>' +
     guardPanel(d.guards) +
+    playbooks(d.rules) +
     publication() +
     '</article>'
   )
@@ -1277,5 +1278,79 @@ function guardPanel(g) {
     '<label>Require review for every sales turn<select name="review"><option value="no">No</option><option value="yes" ' +
     (g.review === 'yes' ? 'selected' : '') +
     '>Yes</option></select></label><button>Save guardrails draft</button></form></details>'
+  )
+}
+
+function playbooks(rules = []) {
+  const scopes = new Map([
+    ['global', 'All products'],
+    ...s.products
+      .filter((p) => p.category)
+      .map((p) => ['category/' + p.category, 'Category · ' + p.category]),
+    ...s.products.map((p) => [p.id, p.name]),
+  ])
+  const select = (key, options, v) =>
+    '<select name="' +
+    key +
+    '">' +
+    Array.from(
+      options,
+      ([k, label]) =>
+        '<option value="' +
+        h(k) +
+        '" ' +
+        (v === k ? 'selected' : '') +
+        '>' +
+        h(label) +
+        '</option>',
+    ).join('') +
+    '</select>'
+  return (
+    '<details><summary>Sales playbooks (' +
+    rules.length +
+    ')</summary><p>Use comma-separated phrases. Leave blank to match every turn in scope. Restrictions accumulate. Conflicting actions require review.</p>' +
+    [...rules, {}]
+      .map(
+        (r) =>
+          '<details><summary>' +
+          h(r.intent || 'Add a playbook') +
+          '</summary><form data-action="rule"><input type="hidden" name="ruleId" value="' +
+          h(r.id || '') +
+          '"><label>Scope' +
+          select('scope', scopes, r.scope) +
+          '</label><label>Action' +
+          select(
+            'effect',
+            ['respond', 'review', 'clarify', 'text only', 'no comparison'].map(
+              (x) => [x, x],
+            ),
+            r.effect,
+          ) +
+          '</label>' +
+          Object.entries({
+            intent: 'Intent name',
+            phrases: 'Trigger phrases',
+            instructions: 'Response guidance',
+            fallback: 'Approved clarification',
+            reason: 'Review reason',
+          })
+            .map(
+              ([k, l]) =>
+                '<label>' +
+                l +
+                '<textarea name="' +
+                k +
+                '">' +
+                h(r[k] || '') +
+                '</textarea></label>',
+            )
+            .join('') +
+          (r.id
+            ? '<label><input type="checkbox" name="remove"> Remove from draft</label>'
+            : '') +
+          '<button>Save playbook draft</button></form></details>',
+      )
+      .join('') +
+    '</details>'
   )
 }

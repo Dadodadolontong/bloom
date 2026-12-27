@@ -1,4 +1,12 @@
-import { defaults, fields, guards, mediaPlan } from './policy.mjs'
+import {
+  defaults,
+  fields,
+  guards,
+  mediaPlan,
+  changeRule,
+  decision,
+  applyRules,
+} from './policy.mjs'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
@@ -50,6 +58,7 @@ const keys = keyStore(db, e.ADMIN_PASSWORD)
 s.globalAutopilot ??= true
 s.policy ??= structuredClone(defaults)
 s.policyDraft ??= structuredClone(s.policy)
+for (const p of [s.policy, s.policyDraft]) p.rules ??= []
 for (const p of [s.policy, s.policyDraft])
   p.guards ??= structuredClone(defaults.guards)
 s.agent ??= {
@@ -176,10 +185,21 @@ async function sendOptions(c, answer, ticket, index = 0) {
     save()
   }
 }
+async function evaluate(state, c, text) {
+  const result = await reply(state, c, text)
+  const d = decision(state, c, text)
+  if (!result.sensitive && !result.stop && !result.pause) {
+    if (d.reason)
+      return { human: true, sensitive: true, text: '', reason: d.reason }
+    if (d.clarify) return { fixed: true, text: d.clarify }
+  }
+  return result
+}
 async function incoming(c, text) {
   pending.delete(c.id)
   c.chat.push({ role: 'customer', text, at: Date.now() })
-  const result = await reply(s, c, text)
+  const result = await evaluate(s, c, text)
+  const d = decision(s, c, text)
   if (result.stop) c.consent = false
   if (result.pause) c.pause = Date.now() + 7 * day
   if (c.mode === 'Human') return
@@ -204,11 +224,14 @@ async function incoming(c, text) {
         pending.set(c.id, ticket)
         return sendOptions(
           c,
-          alternatives(
-            s,
-            product,
-            family.length ? family : units,
-            s.agent.language !== 'English',
+          applyRules(
+            alternatives(
+              s,
+              product,
+              family.length ? family : units,
+              s.agent.language !== 'English',
+            ),
+            d,
           ),
           ticket,
         )
@@ -217,6 +240,7 @@ async function incoming(c, text) {
   }
   if (
     (auto ? s.agent.autopilot : s.agent.copilot) &&
+    !result.fixed &&
     !result.sensitive &&
     !result.unavailable &&
     !choosingOrder &&
@@ -230,7 +254,8 @@ async function incoming(c, text) {
     c.draft = ''
     c.reason = ''
     const generate = auto ? selectScript : draft
-    generate(s, c, text, e, keys)
+    generate({ ...s, decision: d }, c, text, e, keys)
+      .then((a) => applyRules(a, d))
       .catch((err) => ({
         human: true,
         text: '',
@@ -366,6 +391,9 @@ async function action(b) {
       if (!demo) throw Error('Demo only')
       await incoming(c, b.text)
       break
+    case 'rule':
+      changeRule(s, b)
+      return
     case 'guards':
       s.policyDraft.guards = guards(b)
       return
@@ -391,8 +419,8 @@ async function action(b) {
       }
       break
     case 'play': {
-      const check = await reply(s, c || { chat: [] }, b.text)
-      if (check.sensitive)
+      const check = await evaluate(s, c || { chat: [] }, b.text)
+      if (check.sensitive || check.fixed)
         return { ...check, source: check.reason || 'Safety review' }
       if (s.agent.autopilot && b.preview === 'auto') {
         const client = c || { id: 'sample', chat: [] }
@@ -409,7 +437,16 @@ async function action(b) {
         )
           return { ...rules, source: 'Sales rules' }
         return {
-          ...(await selectScript(s, client, b.text, e, keys)),
+          ...applyRules(
+            await selectScript(
+              { ...s, decision: decision(s, client, b.text) },
+              client,
+              b.text,
+              e,
+              keys,
+            ),
+            decision(s, client, b.text),
+          ),
           source: s.agent.model,
         }
       }
@@ -418,8 +455,9 @@ async function action(b) {
     case 'suggest': {
       const text = c.chat.findLast((m) => m.role === 'customer')?.text
       if (!text) throw Error('No customer message yet')
-      const check = await reply(s, c, text)
-      if (check.sensitive) throw Error(check.reason || 'Human review required')
+      const check = await evaluate(s, c, text)
+      if (check.sensitive || check.fixed)
+        throw Error(check.reason || 'Human review required')
       return await draft(s, c, text, e, keys)
     }
     case 'checkout':

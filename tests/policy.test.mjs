@@ -34,3 +34,24 @@ test('extra restrictions preserve stop and medical review', async () => {
     [undefined, 2, undefined],
   )
 })
+
+import { decision, changeRule, applyRules } from '../src/policy.mjs'
+test('product overrides cannot weaken global limits or conflicting actions', () => {
+  const policy = { rules: [] },
+    s = {
+      policy,
+      policyDraft: policy,
+      products: [{ name: 'Tea', id: 'a', category: 'drink' }],
+    }
+  const rule = (scope, effect) =>
+    changeRule(s, { intent: 'prices', phrases: 'quote', scope, effect })
+  rule('global', 'text only')
+  rule('a', 'respond')
+  const d = () => decision(s, {}, 'Tea quote')
+  assert.equal(applyRules({ image: 12 }, d()).image, undefined)
+  rule('a', 'no comparison')
+  assert.match(d().reason, /Conflicting/)
+  rule('category/drink', 'review')
+  assert.equal(d().reason, 'prices')
+  assert.throws(() => rule('a', 'run'))
+})

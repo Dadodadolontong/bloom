@@ -66,3 +66,110 @@ export function mediaPlan(answer, c, g, now = Date.now()) {
         }
   })
 }
+
+defaults.rules = []
+export function changeRule(s, b) {
+  const rules = s.policyDraft.rules
+  const i = rules.findIndex((r) => r.id === b.ruleId)
+  if (b.remove) {
+    if (i >= 0) rules.splice(i, 1)
+    return
+  }
+  const r = fields(
+    {
+      intent: '',
+      scope: '',
+      phrases: '',
+      effect: '',
+      instructions: '',
+      fallback: '',
+      reason: '',
+    },
+    b,
+  )
+  if (
+    !r.intent ||
+    ![
+      'global',
+      ...s.products.flatMap((p) => [p.id, 'category/' + p.category]),
+    ].includes(r.scope) ||
+    !['respond', 'review', 'text only', 'clarify', 'no comparison'].includes(
+      r.effect,
+    ) ||
+    (r.effect === 'clarify' && !r.fallback)
+  )
+    throw Error('Check intent, scope, action and clarification')
+  r.id = rules[i]?.id ?? crypto.randomUUID()
+  if (i < 0) rules.push(r)
+  else rules[i] = r
+}
+export function decision(s, c, text) {
+  const t = text.toLowerCase()
+  const named = s.products.filter((p) =>
+    [p.name, ...(p.aliases || '').split(',')].some(
+      (x) => x.trim() && t.includes(x.trim().toLowerCase()),
+    ),
+  )
+  const p =
+    named.length === 1
+      ? named[0]
+      : named.length
+        ? null
+        : s.products[
+            c.choosing ??
+              c.cart?.p ??
+              c.lastProduct ??
+              (s.products.length === 1 ? 0 : -1)
+          ]
+  const scopes = [
+    'global',
+    p?.category ? 'category/' + p.category : null,
+    p?.id,
+  ]
+  const rules = (s.policy?.rules ?? [])
+    .filter(
+      (r) =>
+        scopes.includes(r.scope) &&
+        (!r.phrases ||
+          r.phrases
+            .toLowerCase()
+            .split(/[,\n]/)
+            .some((x) => x.trim() && t.includes(x.trim()))),
+    )
+    .sort((a, b) => scopes.indexOf(a.scope) - scopes.indexOf(b.scope))
+  const conflict = rules.some((r) =>
+    rules.some(
+      (x) =>
+        x.scope === r.scope &&
+        (x.effect !== r.effect || x.fallback !== r.fallback),
+    ),
+  )
+  const hold = rules.find((r) => r.effect === 'review')
+  return {
+    product: p?.id,
+    intent: rules.at(-1)?.intent,
+    reason: hold
+      ? hold.reason || hold.intent
+      : conflict
+        ? 'Conflicting playbooks'
+        : '',
+    instructions: rules.map((r) => r.instructions).filter(Boolean),
+    textOnly: rules.some((r) => r.effect === 'text only'),
+    noComparison: rules.some((r) => r.effect === 'no comparison'),
+    clarify: rules.findLast((r) => r.effect === 'clarify')?.fallback,
+  }
+}
+export function applyRules(a, d) {
+  if (a.human) return a
+  if (d.textOnly)
+    a = {
+      ...a,
+      image: undefined,
+      messages: a.messages?.map((m) => ({ ...m, image: undefined })),
+    }
+  if (d.noComparison && a.messages) {
+    const messages = a.messages.filter((m) => m.unitId)
+    return { ...a, messages, text: messages.map((m) => m.text).join('\n') }
+  }
+  return a
+}

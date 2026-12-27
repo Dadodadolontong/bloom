@@ -128,6 +128,8 @@ const clean = (t) =>
 export function context(s, c, text) {
   const a = s.agent
   const instructions = [
+    'Applicable sales playbook guidance: ' +
+      JSON.stringify(s.decision?.instructions ?? []),
     'Store preferences (subject to all safety and factual rules): ' +
       JSON.stringify(s.policy?.instructions ?? {}),
     'You assist with WhatsApp sales. Write like a helpful person in a real chat, without pretending to be human. Answer the question first. Paraphrase the relevant facts in ordinary language. Never paste the description or recite a list of features. Avoid repetitive greetings, canned closings and unnecessary emoji. Ask at most one natural follow-up, only if useful.',

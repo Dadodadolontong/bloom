@@ -736,7 +736,7 @@ export async function reply(s, c, text) {
       ' per ' +
       unit.label +
       '. ' +
-      (intent === 'price' ? '' : item.info) +
+      (intent === 'price' || item.unified ? '' : item.info) +
       ' Reply BUY ' +
       item.name +
       ' 1 ' +

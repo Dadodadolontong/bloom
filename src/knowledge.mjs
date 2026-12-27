@@ -147,6 +147,7 @@ export function updateFact(s, b, user) {
   return { factId: record.id }
 }
 export function approvedText(state, p) {
+  if (p.unified) return p.info
   const facts = (state.policy?.facts || []).filter(
     (x) =>
       x.productId === p.id &&
@@ -204,7 +205,7 @@ export function saveBrand(s, b) {
 }
 export function curatedReply(s, match, text) {
   const { product, invalid, selected } = match
-  if (!product || invalid) return
+  if (!product || invalid || product.unified) return
   const q = text.toLowerCase()
   const entries = (s.policy?.facts || []).filter(
     (f) =>

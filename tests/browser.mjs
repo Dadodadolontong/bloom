@@ -361,19 +361,39 @@ try {
     0,
   )
   await click('Products')
+  assert.equal(
+    await page.locator('[name=pdf],[data-action=importPages]').count(),
+    0,
+  )
+  const brief = card.locator('.brief')
+  await brief.locator('summary').first().click()
+  await brief.getByText('Create draft').click()
+  await click('Insert Bahasa Indonesia template')
+  await editor.getByText('Informasi produk').waitFor()
+  await editor.fill('New draft information')
+  await click('Save draft')
+  await brief.getByText('New draft information').waitFor()
+  await card
+    .locator('.product-description')
+    .getByText('Verified information')
+    .waitFor()
+  await brief.locator('input[name=text]').fill('Harga Test supplement?')
+  await brief.getByText('Test draft').click()
+  await brief.locator('output').waitFor()
+  const productId = await local.getAttribute('data-item')
+  const imported = await page.request.post('http://127.0.0.1:44179/action', {
+    headers: { origin: 'http://127.0.0.1:44179' },
+    data: {
+      action: 'importPages',
+      productId,
+      title: 'Example.pdf',
+      pages: ['Example product facts Rp20.000'],
+    },
+  })
+  assert.ok(imported.ok())
+  await click('Products')
   const book = page.locator('.library').last()
   await book.locator(':scope > summary').click()
-  const printable = await browser.newPage()
-  await printable.setContent('<p>Example product facts Rp20.000</p>')
-  const pdf = await printable.pdf()
-  await printable.close()
-  await book.locator('[name=pdf]').setInputFiles({
-    name: 'Example.pdf',
-    mimeType: 'application/pdf',
-    buffer: pdf,
-  })
-  await book.getByText('Import for review').click()
-  await book.getByText('Read source').waitFor({ timeout: 10000 })
   await book.getByText('Read source').click()
   await page.locator('dialog summary').first().click()
   await page
@@ -381,15 +401,13 @@ try {
     .getByText(/Example product facts/)
     .waitFor()
   await click('Close')
-  await book.getByText('Add knowledge entry').click()
-  await book.locator('[name=value]').fill('Synthetic description')
-  await book.getByText('Save knowledge draft').click()
-  await book
-    .locator('summary')
-    .filter({ hasText: 'Synthetic description' })
-    .waitFor()
   await local.locator(':scope > summary').click()
   await local.getByText('Escalation priorities (0)').click()
+  const header = await local
+    .getByText('Escalation priorities (0)')
+    .boundingBox()
+  const member = await local.getByText('Add escalation').boundingBox()
+  assert.ok(member.x > header.x)
   await local.getByText('Add escalation').click()
   const escalation = local.locator('[data-action=escalation]')
   await escalation.locator('[name=priority]').selectOption('urgent')

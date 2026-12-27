@@ -1294,14 +1294,6 @@ function richMarkup(node) {
 }
 function editProduct(index) {
   const p = s.products[index] || {}
-  const formats = [
-    ['bold', '<b>B</b>'],
-    ['italic', '<i>I</i>'],
-    ['underline', '<u>U</u>'],
-    ['insertUnorderedList', '• List'],
-    ['insertOrderedList', '1. List'],
-    ['removeFormat', 'Clear format'],
-  ]
   modal(
     p.name ? 'Edit product' : 'Add product',
     field('Product name', 'name', p.name) +
@@ -1313,7 +1305,11 @@ function editProduct(index) {
         p.aliases,
       ) +
       '</div>' +
-      '<details><summary>Knowledge and restrictions</summary>' +
+      '<details ' +
+      (['claims', 'restrictions', 'faq', 'guidance'].some((k) => p[k])
+        ? ''
+        : 'hidden') +
+      '><summary>Previous knowledge and restrictions</summary>' +
       ['claims', 'restrictions', 'faq', 'guidance']
         .map(
           (k) =>
@@ -1330,22 +1326,7 @@ function editProduct(index) {
       '<div class="row"><h3>Selling units</h3>' +
       btn('+ Add unit', 'addUnit', 'push') +
       '</div><p>Set a price, available stock and reorder interval for each unit.</p><div id="units"></div>' +
-      '<h3 id="approved-label">Approved product information</h3><div class="editor"><div class="format-bar">' +
-      formats
-        .map(
-          ([cmd, label]) =>
-            '<button type="button" title="' +
-            cmd +
-            '" aria-label="' +
-            cmd +
-            '" data-format="' +
-            cmd +
-            '">' +
-            label +
-            '</button>',
-        )
-        .join('') +
-      '</div><div id="approved" role="textbox" aria-labelledby="approved-label" aria-multiline="true" contenteditable="true"></div></div><small>Shared by all units. The sales agent uses the text without formatting.</small>',
+      editorMarkup(),
     'product' + (index ?? ''),
   )
   const submit = dialog.querySelector('button.primary')
@@ -1353,24 +1334,12 @@ function editProduct(index) {
   submit.textContent = 'Save product'
   const list = dialog.querySelector('#units')
   for (const u of p.units ?? [{ label: 'Bottle' }]) list.append(unitRow(u))
-  const editor = dialog.querySelector('#approved')
-  if (p.rich) editor.innerHTML = p.rich
-  else editor.textContent = p.info || ''
-  editor.onpaste = (e) => {
-    e.preventDefault()
-    document.execCommand(
-      'insertText',
-      false,
-      e.clipboardData.getData('text/plain'),
-    )
-  }
-  editor.ondrop = (e) => e.preventDefault()
-  for (const button of dialog.querySelectorAll('[data-format]')) {
-    button.onmousedown = (e) => e.preventDefault()
-    button.onclick = () => {
-      editor.focus()
-      document.execCommand(button.dataset.format, false, null)
-    }
+  initEditor(p)
+  if (p.id) {
+    dialog.querySelector('#approved').contentEditable = 'false'
+    dialog.querySelector('.format-bar').hidden = true
+    dialog.querySelector('#approved-label').textContent =
+      'Published information · Edit via Product knowledge'
   }
 }
 function readProduct(form) {
@@ -1437,6 +1406,7 @@ function productCard(product, index) {
     '</div></div>' +
     table(['Selling unit', 'Price', 'Stock', 'Reorder cycle'], rows) +
     '</div>' +
+    briefPanel(product) +
     libraryPanel(product) +
     itemPolicy(product) +
     '</article>'
@@ -1846,6 +1816,40 @@ document.onclick = (e) => {
   if (!cmd) return
   perform(async () => {
     const [a, v, status, version] = cmd.split(':')
+    if (a === 'editBrief') return editBrief(v)
+    if (a === 'briefTemplate') {
+      const editor = dialog.querySelector('#approved')
+      for (const title of [
+        'Informasi produk',
+        'Manfaat yang disetujui',
+        'Komposisi',
+        'Cara penyajian',
+        'Target konsumen',
+        'Perhatian dan peringatan',
+        'Legalitas dan sertifikasi',
+        'Keunggulan produk',
+        'Pertanyaan umum',
+        'Penyimpanan',
+        'Testimoni berizin',
+      ]) {
+        const heading = document.createElement('h3')
+        heading.textContent = title
+        editor.append(heading, document.createElement('br'))
+      }
+      return
+    }
+    if (a === 'publishBrief' || a === 'restoreBrief') {
+      if (
+        !confirm(
+          a === 'publishBrief'
+            ? 'Publish this draft for live customer replies?'
+            : 'Replace the current draft with this version?',
+        )
+      )
+        return
+      await api('action', { action: a, ...briefParams(v), version: status })
+      return showBrief(v)
+    }
     if (a === 'pilotReport') {
       reportOpen = !reportOpen
       return render()
@@ -2157,6 +2161,29 @@ document.onsubmit = (e) => {
     const b = a.startsWith('product')
       ? readProduct(form)
       : Object.fromEntries(new FormData(form))
+    if (a === 'saveBrief') {
+      await api('action', {
+        action: a,
+        ...briefParams(form.dataset.id),
+        notes: b.notes,
+        rich: Array.from(
+          form.querySelector('#approved').childNodes,
+          richMarkup,
+        ).join(''),
+      })
+      return showBrief(form.dataset.id)
+    }
+    if (a === 'previewBrief') {
+      const result = await api('action', {
+        action: a,
+        ...briefParams(form.closest('.brief').dataset.id),
+        text: b.text,
+        preview: 'auto',
+      })
+      form.querySelector('output').textContent =
+        result.reason || result.text || result.prompt || result.source
+      return
+    }
     if (a === 'schedule') b.at = new Date(b.time).getTime()
     if (a === 'serviceHours') b.days = new FormData(form).getAll('daysOpen')
     if (a === 'brand') b.members = new FormData(form).getAll('members')
@@ -2889,17 +2916,16 @@ function choices(k, values, selected) {
 function libraryPanel(p) {
   if (!s.factTypes) return ''
   const docs = (s.documents || []).filter((x) => x.productId === p.id)
+  if (!docs.length) return ''
   const facts = (s.policyDraft.facts || []).filter((x) => x.productId === p.id)
   return (
     '<details class="library" data-book="' +
     h(p.id) +
-    '"><summary>Product knowledge · ' +
+    '"><summary>Previous sources · ' +
     docs.length +
     ' PDFs · ' +
     facts.filter((x) => x.status === 'pending').length +
-    ' pending</summary><p>PDF hanya menjadi sumber tinjauan. Pilih halaman, periksa faktanya, lalu setujui sebelum menerbitkan draf di AI Agent. Harga dan stok tetap dari katalog.</p><form data-action="importPages">' +
-    hiddenField('productId', p.id) +
-    '<label>Searchable PDF<input required type="file" accept="application/pdf" name="pdf"></label><button>Import for review</button></form>' +
+    ' pending</summary><p>Previously imported material. Maintain the current text in Product knowledge. After a unified brief is published, previous descriptions and FAQ answers are archived.</p>' +
     docs
       .map(
         (d) =>
@@ -3043,29 +3069,27 @@ async function readSource(doc) {
 
 function factGroups(p, docs, facts) {
   const groups = ['Product facts', 'FAQ', 'Testimonial']
-  return (
-    groups
-      .map((group, i) => {
-        const items = facts.filter((f) =>
-          i ? f.type === group : !groups.slice(1).includes(f.type),
-        )
-        return (
-          '<details ' +
-          (!i ? 'open' : '') +
-          '><summary>' +
-          group +
-          ' · ' +
-          items.length +
-          '</summary>' +
-          (i === 2
-            ? '<p>Ringkasan anonim tentang rasa dan kepraktisan saja. Jangan masukkan klaim kesehatan, nama, atau tautan video.</p>'
-            : '') +
-          items.map((f) => factForm(p, docs, f)).join('') +
-          '</details>'
-        )
-      })
-      .join('') + factForm(p, docs, {})
-  )
+  return groups
+    .map((group, i) => {
+      const items = facts.filter((f) =>
+        i ? f.type === group : !groups.slice(1).includes(f.type),
+      )
+      return (
+        '<details ' +
+        (!i ? 'open' : '') +
+        '><summary>' +
+        group +
+        ' · ' +
+        items.length +
+        '</summary>' +
+        (i === 2
+          ? '<p>Ringkasan anonim tentang rasa dan kepraktisan saja. Jangan masukkan klaim kesehatan, nama, atau tautan video.</p>'
+          : '') +
+        items.map((f) => factForm(p, docs, f)).join('') +
+        '</details>'
+      )
+    })
+    .join('')
 }
 function brandPanel(d) {
   return (
@@ -3525,4 +3549,139 @@ function recoveryReport() {
     ) +
     '<p>Rates count closed handoffs. Sales count once per handoff, until the next escalation.</p></article>'
   )
+}
+
+function editorMarkup() {
+  const formats = [
+    ['bold', '<b>B</b>'],
+    ['italic', '<i>I</i>'],
+    ['underline', '<u>U</u>'],
+    ['insertUnorderedList', '• List'],
+    ['insertOrderedList', '1. List'],
+    ['removeFormat', 'Clear format'],
+  ]
+  return (
+    '<h3 id="approved-label">Approved product information</h3><div class="editor"><div class="format-bar">' +
+    formats
+      .map(
+        ([cmd, label]) =>
+          '<button type="button" title="' +
+          cmd +
+          '" aria-label="' +
+          cmd +
+          '" data-format="' +
+          cmd +
+          '">' +
+          label +
+          '</button>',
+      )
+      .join('') +
+    '</div><div id="approved" role="textbox" aria-labelledby="approved-label" aria-multiline="true" contenteditable="true"></div></div><small>Maintain one brief for all selling units. Use short headings for product overview, ingredients, approved benefits, directions, warnings and common questions. Keep prices and stock in Selling units. The agent reads plain text.</small>'
+  )
+}
+function initEditor(p) {
+  const editor = dialog.querySelector('#approved')
+  if (p.rich) editor.innerHTML = p.rich
+  else editor.textContent = p.info || ''
+  editor.onpaste = (e) => {
+    e.preventDefault()
+    document.execCommand(
+      'insertText',
+      false,
+      e.clipboardData.getData('text/plain'),
+    )
+  }
+  editor.ondrop = (e) => e.preventDefault()
+  for (const button of dialog.querySelectorAll('[data-format]')) {
+    button.onmousedown = (e) => e.preventDefault()
+    button.onclick = () => {
+      editor.focus()
+      document.execCommand(button.dataset.format, false, null)
+    }
+  }
+}
+
+function briefPanel(p) {
+  if (s.user.role !== 'admin') return ''
+  const { draft, history = [] } = s.briefs?.[p.id] || {}
+  const stamp = (v) => h(v.by) + ' · ' + h(new Date(v.at).toLocaleString())
+  const copy = (v) =>
+    '<div class="product-copy">' + (v.rich || h(v.info)) + '</div>'
+  return (
+    '<details class="brief" data-id="' +
+    h(p.id) +
+    '"><summary>Product knowledge · ' +
+    (draft ? 'Draft for review' : p.unified ? 'Published' : 'Catalog version') +
+    '</summary>' +
+    btn(draft ? 'Edit draft' : 'Create draft', 'editBrief:' + p.id) +
+    (draft
+      ? '<h3>Unpublished draft</h3><small>' +
+        stamp(draft) +
+        '</small>' +
+        copy(draft) +
+        (draft.notes
+          ? '<p class="cs-note">Staff only · ' + h(draft.notes) + '</p>'
+          : '') +
+        '<form data-action="previewBrief"><label>Test the saved draft with a sample question<input required name="text" maxlength="1000"></label><small>Uses the configured provider and live guardrails. No WhatsApp delivery.</small><button>Test draft</button><output aria-live="polite"></output></form><p>Publishing replaces this product’s description and imported answers. Prices, restrictions and AI rules stay separate.</p>' +
+        btn('Publish product knowledge', 'publishBrief:' + p.id, 'primary')
+      : '') +
+    (history.length
+      ? '<details><summary>Version history (' +
+        history.length +
+        ')</summary>' +
+        history
+          .map(
+            (v, i) =>
+              '<details><summary>v' +
+              (i + 1) +
+              ' · ' +
+              stamp(v) +
+              '</summary>' +
+              (v.editor ? '<small>Edited by ' + h(v.editor) + '</small>' : '') +
+              copy(v) +
+              btn('Restore as draft', 'restoreBrief:' + p.id + ':' + i) +
+              '</details>',
+          )
+          .reverse()
+          .join('') +
+        '</details>'
+      : '') +
+    '</details>'
+  )
+}
+function briefParams(productId) {
+  const p = s.products.find((x) => x.id === productId)
+  return {
+    productId,
+    sequence: s.briefs?.[productId]?.sequence || 0,
+    revision: p.revision || 0,
+  }
+}
+function editBrief(id) {
+  const p = s.products.find((x) => x.id === id)
+  const draft = s.briefs?.[id]?.draft
+  modal(
+    'Product knowledge · ' + h(p.name),
+    btn('Insert Bahasa Indonesia template', 'briefTemplate') +
+      editorMarkup() +
+      '<label>Staff review notes · excluded from AI<textarea name="notes" maxlength="5000">' +
+      h(draft?.notes || '') +
+      '</textarea></label>',
+    'saveBrief',
+  )
+  const form = dialog.querySelector('form')
+  form.dataset.id = id
+  form.querySelector('#approved-label').textContent =
+    'Unpublished product brief'
+  form.querySelector('.primary').textContent = 'Save draft'
+  initEditor(draft || p)
+}
+async function showBrief(id) {
+  dialog.close()
+  await refresh()
+  const panel = Array.from(document.querySelectorAll('.brief')).find(
+    (el) => el.dataset.id === id,
+  )
+  panel.open = true
+  panel.scrollIntoView({ block: 'start' })
 }

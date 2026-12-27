@@ -1039,3 +1039,29 @@ dialog form[data-action='suite'] {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: 12px;
 }
+
+details details {
+  margin-inline-start: clamp(6px, 1.5vw, 18px);
+  padding-inline-start: clamp(6px, 1vw, 14px);
+  border-inline-start: 2px solid #e4e1f7;
+  min-width: 0;
+}
+details details > summary {
+  overflow-wrap: anywhere;
+  color: #504774;
+}
+details details[open] {
+  border-inline-start-color: #9986ed;
+}
+
+article .brief {
+  padding: 0 22px 16px;
+  overflow-wrap: anywhere;
+}
+.brief .cs-note,
+.brief output {
+  white-space: pre-wrap;
+}
+.brief form {
+  max-width: 760px;
+}

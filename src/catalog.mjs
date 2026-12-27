@@ -12,7 +12,7 @@ export function legacyProduct(product) {
   }
 }
 
-function approvedText(html) {
+export function approvedText(html) {
   if (
     typeof html !== 'string' ||
     html.length > 60000 ||
@@ -43,7 +43,11 @@ export function saveProduct(s, b, db) {
   if (!Number.isInteger(index) || index < 0 || index > s.products.length)
     throw Error('Unknown product')
   const name = b.name.trim()
-  const info = b.rich !== undefined ? approvedText(b.rich) : b.info?.trim()
+  const info = previous
+    ? previous.info
+    : b.rich !== undefined
+      ? approvedText(b.rich)
+      : b.info?.trim()
   if (!name || !info) throw Error('Enter a name and approved information')
   const rows = b.units ?? [{ ...b, label: 'Bottle', id: 'bottle' }]
   if (!Array.isArray(rows) || !rows.length || rows.length > 50)
@@ -142,7 +146,8 @@ export function saveProduct(s, b, db) {
     revision: (previous?.revision ?? 0) + 1,
     name,
     info,
-    rich: b.rich,
+    rich: previous ? previous.rich : b.rich,
+    ...(previous?.unified ? { unified: true } : {}),
     units,
   }
   for (const key of [
@@ -154,6 +159,7 @@ export function saveProduct(s, b, db) {
     'guidance',
   ])
     product[key] = b[key]?.trim() ?? previous?.[key] ?? ''
+  if (previous?.unified) product.claims = product.faq = product.guidance = ''
   for (const [key, data] of uploads)
     db.prepare('INSERT INTO unit_images VALUES(?,?)').run(key, data)
   s.products[index] = product

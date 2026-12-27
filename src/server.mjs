@@ -1,3 +1,4 @@
+import { changeBrief } from './brief.mjs'
 import * as recovery from './recovery.mjs'
 import { assessResolution, staffSummary } from './agent.mjs'
 import { correctAddress, resolveReturn } from './returns.mjs'
@@ -695,6 +696,9 @@ function audit(user, b, status) {
       'checkout',
       'agent',
       'forget',
+      'saveBrief',
+      'restoreBrief',
+      'publishBrief',
       'publish',
       'product',
       'run',
@@ -702,6 +706,7 @@ function audit(user, b, status) {
   )
     return
   const target =
+    s.products.find((p) => p.id === b.productId)?.id ||
     s.orders.find((o) => o.id === b.order)?.id ||
     (['mode', 'consent', 'complaint', 'checkout', 'schedule'].includes(b.action)
       ? s.customers.find((c) => c.id === b.id)?.id
@@ -869,6 +874,12 @@ async function action(b, user) {
         throw Error('Use 8–15 digits with country code')
       customer(s, b.name, b.phone)
       break
+    case 'saveBrief':
+    case 'restoreBrief':
+    case 'publishBrief':
+      changeBrief(s, b, user)
+      if (b.action === 'publishBrief') pending.clear()
+      return
     case 'product': {
       const old = s.products[b.index]?.units ?? []
       const product = saveProduct(s, b, db)
@@ -1056,9 +1067,21 @@ async function action(b, user) {
         draft: await replay({ ...s, policy: s.policyDraft }, lines),
       }
     }
+    case 'previewBrief':
     case 'play': {
-      const state = b.revision === 'draft' ? { ...s, policy: s.policyDraft } : s
-      const client = c || { id: 'sample', chat: [] }
+      const preview = b.action === 'previewBrief'
+      const state = preview
+        ? changeBrief(s, b, user)
+        : b.revision === 'draft'
+          ? { ...s, policy: s.policyDraft }
+          : s
+      const client = preview
+        ? {
+            id: 'sample',
+            chat: [],
+            lastProduct: state.products.findIndex((x) => x.id === b.productId),
+          }
+        : c || { id: 'sample', chat: [] }
       const d = decision(state, client, b.text)
       const check = await evaluate(state, client, b.text)
       if (check.sensitive || check.fixed)

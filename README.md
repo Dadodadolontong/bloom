@@ -213,7 +213,7 @@ Run `node --test tests/policy.test.mjs` and `node tests/browser.mjs` to verify s
 
 ## Product knowledge
 
-Install dependencies with npm ci before starting Compose. The browser uses the bundled PDF.js worker to extract searchable PDFs locally. Products → Product knowledge stores extracted pages and source history in SQLite. Importing does not send files to AI or modify prices. Text extraction does not perform OCR. Compare detected amounts with the correct selling unit. Check certificates and claims before marking any entry approved. Pending and blocked content, internal notes and shipping metadata stay out of generated replies. Approved draft entries can be tested before publishing the policy. An approved product-wide Description supersedes the previous description for model answers. Run `node --test tests/knowledge.test.mjs` for source and approval tests.
+Install dependencies with npm ci before starting Compose. In Products → Product knowledge, administrators can create one rich-text draft per product, insert an Indonesian outline, and add private review notes. Save draft keeps the live catalog unchanged. Test draft uses an isolated sample conversation with the current policy and configured provider. It may send product data to that provider. No WhatsApp message is sent. Publish product knowledge switches that product to the reviewed text and retires imported descriptions, FAQ and testimonial answers. Existing sources remain accessible under Previous sources. Aliases, restrictions, AI rules and selling units stay separate. Restore as draft copies an earlier text for review before republishing. Run `node --test tests/brief.test.mjs tests/knowledge.test.mjs` for focused regression tests.
 
 ## Brand, FAQ and testimonial review
 

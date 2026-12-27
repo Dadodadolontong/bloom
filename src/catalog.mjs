@@ -92,7 +92,7 @@ export function saveProduct(s, b, db) {
       uploads.push([image, data])
     }
     const fromLabel = sachetCount({ label })
-    const sachets = row.sachets ?? fromLabel
+    const sachets = row.sachets ?? row.quantity ?? fromLabel
     if (
       sachets !== null &&
       (!Number.isSafeInteger(sachets) ||
@@ -100,7 +100,22 @@ export function saveProduct(s, b, db) {
         (fromLabel && fromLabel !== sachets))
     )
       throw Error('Enter a positive sachet count matching the unit label.')
-    return { id, label, price, stock, days, image, sachets }
+    const base = row.base?.trim() || (sachets ? 'sachet' : '')
+    if (base && !sachets)
+      throw Error('Enter contents quantity for this base unit')
+    return {
+      id,
+      label,
+      price,
+      stock,
+      days,
+      image,
+      quantity: sachets,
+      base,
+      group: row.group?.trim() || 'default',
+      family: row.family?.trim() || label.split('@')[0].trim(),
+      aliases: row.aliases?.trim() || '',
+    }
   })
   for (const o of s.orders) {
     if (o.p === index && !o.cancelled && !o.paid && !ids.has(o.unitId))
@@ -108,7 +123,30 @@ export function saveProduct(s, b, db) {
         'A pending checkout uses this unit. Set stock to zero instead.',
       )
   }
-  const product = { name, info, rich: b.rich, units }
+  const names = new Set()
+  for (const u of units)
+    for (const alias of [u.label, ...u.aliases.split(',')]) {
+      const key = alias.trim().toLowerCase()
+      if (key && names.has(key)) throw Error('Duplicate unit name or alias')
+      names.add(key)
+    }
+  const product = {
+    id: previous?.id ?? randomUUID(),
+    revision: (previous?.revision ?? 0) + 1,
+    name,
+    info,
+    rich: b.rich,
+    units,
+  }
+  for (const key of [
+    'category',
+    'aliases',
+    'claims',
+    'restrictions',
+    'faq',
+    'guidance',
+  ])
+    product[key] = b[key]?.trim() ?? previous?.[key] ?? ''
   for (const [key, data] of uploads)
     db.prepare('INSERT INTO unit_images VALUES(?,?)').run(key, data)
   s.products[index] = product

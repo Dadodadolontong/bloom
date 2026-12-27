@@ -135,3 +135,16 @@ test('rejects duplicate units, markup attributes and non-image uploads', () => {
   )
   assert.equal(s.products.length, 0)
 })
+test('stores generic quantities and stable product identities', () => {
+  const s = seed(false)
+  const p = saveProduct(s, {
+    ...product,
+    units: [{ ...product.units[0], base: 'ml', sachets: 250 }],
+  })
+  assert.equal(p.units[0].quantity, 250)
+  assert.equal(
+    saveProduct(s, { ...p, index: 0, units: [{ ...p.units[0], sachets: 250 }] })
+      .id,
+    p.id,
+  )
+})

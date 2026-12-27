@@ -504,6 +504,17 @@ function thumbnail(u) {
         '">'
     : '<span class="unit-photo">' + icon(3) + '</span>'
 }
+function optional(label, key, value) {
+  return (
+    '<label>' +
+    label +
+    '<input name="' +
+    key +
+    '" value="' +
+    h(value) +
+    '"></label>'
+  )
+}
 function unitRow(u = {}) {
   const row = document.createElement('div')
   row.className = 'unit-row'
@@ -516,13 +527,19 @@ function unitRow(u = {}) {
     btn('Clear', 'clearPhoto', 'link') +
     '</div>' +
     field('Selling unit', 'label', u.label) +
-    '<label>Sachets<input name="sachets" type="number" min="1" placeholder="Optional" value="' +
+    '<label>Contents<input name="sachets" type="number" min="1" placeholder="Optional" value="' +
     (sachetCount(u) ?? '') +
     '"></label>' +
     field('Price (IDR)', 'price', u.price, 'number') +
     field('Stock', 'stock', u.stock ?? 0, 'number') +
     field('Days per unit', 'days', u.days ?? 30, 'number') +
-    btn('Remove', 'removeUnit', 'link')
+    btn('Remove', 'removeUnit', 'link') +
+    '<div class="metadata">' +
+    optional('Base unit (ml, sachet…)', 'base', u.base) +
+    optional('Comparison group', 'group', u.group) +
+    optional('Pack family', 'family', u.family) +
+    optional('Unit aliases, comma separated', 'aliases', u.aliases) +
+    '</div>'
   row.querySelector('[name=label]').placeholder = 'Box, pack…'
   row.querySelector('[name=label]').maxLength = 60
   for (const input of row.querySelectorAll('input[type=number]'))
@@ -598,6 +615,28 @@ function editProduct(index) {
   modal(
     p.name ? 'Edit product' : 'Add product',
     field('Product name', 'name', p.name) +
+      '<div class="metadata">' +
+      optional('Category', 'category', p.category) +
+      optional(
+        'Product aliases, comma separated',
+        'productAliases',
+        p.aliases,
+      ) +
+      '</div>' +
+      '<details><summary>Knowledge and restrictions</summary>' +
+      ['claims', 'restrictions', 'faq', 'guidance']
+        .map(
+          (k) =>
+            '<label>' +
+            k.toUpperCase() +
+            '<textarea name="' +
+            k +
+            '">' +
+            h(p[k]) +
+            '</textarea></label>',
+        )
+        .join('') +
+      '</details>' +
       '<div class="row"><h3>Selling units</h3>' +
       btn('+ Add unit', 'addUnit', 'push') +
       '</div><p>Set a price, available stock and reorder interval for each unit.</p><div id="units"></div>' +
@@ -649,6 +688,10 @@ function readProduct(form) {
     const value = (name) => row.querySelector('[name=' + name + ']').value
     return {
       id: row.unitId,
+      base: value('base'),
+      group: value('group'),
+      family: value('family'),
+      aliases: value('aliases'),
       label: value('label'),
       sachets: value('sachets') ? Number(value('sachets')) : null,
       price: Number(value('price')),
@@ -664,6 +707,14 @@ function readProduct(form) {
       richMarkup,
     ).join(''),
     name: form.elements.name.value,
+    category: form.elements.category.value,
+    aliases: form.elements.productAliases.value,
+    ...Object.fromEntries(
+      ['claims', 'restrictions', 'faq', 'guidance'].map((k) => [
+        k,
+        form.elements[k].value,
+      ]),
+    ),
   }
 }
 function productCard(product, index) {
@@ -680,7 +731,7 @@ function productCard(product, index) {
       '</span></div>',
     money(u.price) +
       (sachetRate(u)
-        ? '<small class="sachet-rate">' + sachetRate(u) + '</small>'
+        ? '<small class="sachet-rate">' + h(sachetRate(u)) + '</small>'
         : ''),
     u.stock === 0 ? pill('Out of stock') : u.stock.toLocaleString('id-ID'),
     u.days + (u.days === 1 ? ' day' : ' days'),

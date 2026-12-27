@@ -257,7 +257,15 @@ export function alternatives(s, product, units, indonesian, intro = '') {
       (sachetRate(u) ? ' (' + sachetRate(u) + ')' : ''),
   }))
   if (sorted.length === 1) return { ...messages[0], productIndex }
-  if (sorted.every(sachetCount)) {
+  const base = sorted[0].base || 'sachet'
+  if (
+    sorted.every(
+      (u) =>
+        sachetCount(u) &&
+        (u.base || 'sachet') === base &&
+        u.group === sorted[0].group,
+    )
+  ) {
     const rate = (u) => u.price / sachetCount(u)
     const best = sorted.reduce((a, b) => (rate(a) <= rate(b) ? a : b))
     const tied = sorted.filter((u) => rate(u) === rate(best))
@@ -294,10 +302,14 @@ export function alternatives(s, product, units, indonesian, intro = '') {
             diff +
             ' dapat ' +
             extra +
-            ' sachet lebih banyak.'
+            ' ' +
+            base +
+            ' lebih banyak.'
           : ' Compared with the ' +
             sachetCount(other) +
-            '-sachet pack, you get ' +
+            '-' +
+            base +
+            ' pack, you get ' +
             extra +
             ' more for ' +
             diff +
@@ -309,12 +321,16 @@ export function alternatives(s, product, units, indonesian, intro = '') {
             sachetCount(other) +
             ', Kakak hemat sekitar ' +
             savings +
-            ' per sachet.'
+            ' per ' +
+            base +
+            '.'
           : ' That saves about ' +
             savings +
             ' per sachet compared with the ' +
             sachetCount(other) +
-            '-sachet pack.'
+            '-' +
+            base +
+            ' pack.'
       }
     }
     messages.push({

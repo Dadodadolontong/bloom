@@ -1,5 +1,6 @@
 export const day = 86400000
 export function sachetCount(u) {
+  if (u.quantity !== undefined) return u.quantity
   const n =
     u.sachets ?? Number(u.label?.match(/\b(\d+)\s*(?:sachets?|saset)\b/i)?.[1])
   return Number.isSafeInteger(n) && n > 0 ? n : null
@@ -9,7 +10,10 @@ export function sachetRate(u) {
   if (!count || !priced(u)) return ''
   const rate = u.price / count
   return (
-    (Number.isInteger(rate) ? '' : '≈ ') + money(Math.round(rate)) + '/sachet'
+    (Number.isInteger(rate) ? '' : '≈ ') +
+    money(Math.round(rate)) +
+    '/' +
+    (u.base || 'sachet')
   )
 }
 export const money = (n) =>
@@ -18,7 +22,17 @@ export const priced = (unit) =>
   Number.isSafeInteger(unit?.price) && unit.price > 0
 export function migrateUnits(s) {
   for (const p of s.products) {
-    if (p.units) continue
+    p.id ??= crypto.randomUUID()
+    p.revision ??= 1
+    if (p.units) {
+      for (const u of p.units) {
+        u.quantity ??= sachetCount(u)
+        u.base ??= u.quantity ? 'sachet' : ''
+        u.family ??= u.label.split('@')[0].trim()
+        u.group ??= 'default'
+      }
+      continue
+    }
     p.units = [
       {
         id: 'bottle',

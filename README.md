@@ -124,3 +124,5 @@ Under AI Agent, save each section before switching sections. Playbooks match lit
 Use Playground with synthetic lines to compare the published and draft rules offline. It simulates catalog decisions with empty purchase history and stops on handoff. Use Preview reply to check a single model response with the selected instructions. Provider calls may incur charges. Publishing snapshots the saved policy. Restoring a revision creates another revision and replaces the draft. Product edits, provider settings and Autopilot switches apply separately.
 
 Run policy regression tests with `node --test tests/policy.test.mjs` and browser checks with `node tests/browser.mjs`.
+
+Run the focused benefits follow-up regression with `node --test --test-name-pattern='general benefits' tests/agent.test.mjs`.

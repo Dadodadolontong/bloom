@@ -273,3 +273,49 @@ test('encrypted credentials stay outside public provider metadata and can be rem
   keys.remove('openai')
   assert(!keys.has('openai'))
 })
+
+test('general benefits follow the active product and still require claim review', async () => {
+  const s = seed(true),
+    keys = store()
+  s.agent = configure(
+    { provider: 'custom', model: 'test', autopilot: 'on' },
+    env,
+    keys,
+  )
+  const c = { chat: [] }
+  const ask = async (review = 'OK') => {
+    let calls = 0
+    const a = await selectScript(
+      s,
+      c,
+      'Manfaatnya apa?',
+      env,
+      keys,
+      async (_, init) => {
+        const brief = JSON.parse(JSON.parse(init.body).messages[1].content)
+        assert.equal(brief.product, s.products[c.lastProduct].name)
+        assert.equal(brief.approved, s.products[c.lastProduct].info)
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: ++calls === 1 ? 'Ini untuk rutinitas harian.' : review,
+              },
+            },
+          ],
+        })
+      },
+    )
+    assert.equal(calls, c.lastProduct === undefined ? 0 : 2)
+    return a
+  }
+  assert.match((await ask()).text, /mana/)
+  for (const i of [0, 1, 0]) {
+    c.lastProduct = i
+    const answer = await ask()
+    assert.equal(answer.productIndex, i)
+    assert.equal(answer.image, undefined)
+    assert.equal(answer.text, 'Ini untuk rutinitas harian.')
+  }
+  assert.ok((await ask('HANDOFF')).human)
+})

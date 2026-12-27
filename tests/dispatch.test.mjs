@@ -1,3 +1,6 @@
+import { startPilot, enroll } from '../src/pilot.mjs'
+import { restore } from '../src/backup.mjs'
+import { rmdirSync, readdirSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
@@ -6,7 +9,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { unlinkSync } from 'node:fs'
+import { unlinkSync, existsSync } from 'node:fs'
 import { seed, customer, order, day, fulfill, pay } from '../src/core.mjs'
 import { defaults } from '../src/automation.mjs'
 
@@ -22,7 +25,8 @@ test(
     s.enabled = [false, true, false]
     s.automation = { ...defaults, quietStart: 0, quietEnd: 0 }
     const now = Date.now()
-    for (let i = 0; i < 5; i++) {
+    startPilot(s, { windowDays: 60, treatment: 80 }, now - 28 * day)
+    for (let i = 0; i < 6; i++) {
       const c = customer(s, 'Synthetic ' + i, '6200000000' + i)
       c.consent = true
       if (i !== 4) c.sessionAt = now
@@ -30,6 +34,7 @@ test(
       o.at = now - 27 * day
       pay(s, o, o.at)
       fulfill(o, o.at)
+      enroll(s, o, () => (i === 5 ? 0.99 : 0.2))
     }
     const expired = order(s, s.customers[0], 1, 1)
     expired.expiresAt = now - 1
@@ -115,9 +120,40 @@ test(
       const result = await (await api('state')).json()
       assert.deepEqual(
         result.customers.map((c) => c.chat.find((m) => m.reminder)?.status),
-        ['Submitted', undefined, 'Failed', 'Unconfirmed', undefined],
+        ['Submitted', undefined, 'Failed', 'Unconfirmed', undefined, undefined],
       )
       assert.equal(result.customers[3].mode, 'Human')
+      assert.ok(
+        result.suppressions.some((x) => x.reason === 'Template required'),
+      )
+      assert.equal(
+        result.suppressions.filter((x) => x.customer === s.customers[1].id)
+          .length,
+        1,
+      )
+      assert.ok(
+        result.suppressions.some(
+          (x) =>
+            x.customer === s.customers[5].id && x.reason === 'Control group',
+        ),
+      )
+      assert.equal(result.lastBackup.customers, 6)
+      const snapshot = join(file + '.backups', result.lastBackup.name)
+      assert.equal(restore(snapshot, file + '.restored').customers, 6)
+      assert.throws(() => restore(snapshot, file))
+      const restored = new DatabaseSync(file + '.restored', { readOnly: true })
+      const data = JSON.parse(
+        restored.prepare('SELECT data FROM crm WHERE id=1').get().data,
+      )
+      restored.close()
+      assert.deepEqual(data.pilot, s.pilot)
+      assert.equal(data.orders.length, s.orders.length)
+      assert.equal(data.orders[0].closed, 'Expired')
+      assert.equal((await api('action', { action: 'backup' })).status, 200)
+      assert.equal(
+        (await api('state').then((r) => r.json())).audit[0].action,
+        'backup',
+      )
       const replace = () =>
         api('action', { action: 'replace', order: expired.id })
       assert.equal((await replace()).status, 200)
@@ -146,6 +182,12 @@ test(
       await exit
       mock.close()
       unlinkSync(file)
+      if (existsSync(file + '.restored')) unlinkSync(file + '.restored')
+      const folder = file + '.backups'
+      if (existsSync(folder)) {
+        for (const name of readdirSync(folder)) unlinkSync(join(folder, name))
+        rmdirSync(folder)
+      }
     }
   },
 )

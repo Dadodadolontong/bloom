@@ -12,6 +12,8 @@ import {
   stages,
 } from './automation.mjs'
 import { reconcile, reserve, expire, closeCheckout } from './payments.mjs'
+import { startPilot, closePilot } from './pilot.mjs'
+import { backup, dailyBackup } from './backup.mjs'
 import { saveBrand, factTypes, importPages, updateFact } from './knowledge.mjs'
 import { teamStore } from './team.mjs'
 import { receive, escalate, complete, queueFor } from './responses.mjs'
@@ -52,6 +54,7 @@ import {
   customer,
   order,
   fulfill,
+  preview,
   reminderBatch,
   setReminder,
   reminderText,
@@ -70,9 +73,8 @@ if (
     publicUrl.origin !== e.PUBLIC_ORIGIN.replace(/\/$/, ''))
 )
   throw Error('PUBLIC_ORIGIN must be an HTTPS origin')
-const db = new DatabaseSync(
-  e.DB_FILE || (demo ? 'bloom-demo.sqlite' : 'live.sqlite'),
-)
+const dbFile = e.DB_FILE || (demo ? 'bloom-demo.sqlite' : 'live.sqlite')
+const db = new DatabaseSync(dbFile)
 db.exec('CREATE TABLE IF NOT EXISTS crm(id INTEGER PRIMARY KEY,data TEXT)')
 const save = () =>
   db.prepare('INSERT OR REPLACE INTO crm VALUES(1,?)').run(JSON.stringify(s))
@@ -205,6 +207,7 @@ async function send(
     actor: actor ? { id: actor.id, name: actor.name } : undefined,
     reminder,
     requestId: reminder ? crypto.randomUUID() : undefined,
+    products: batch?.map((x) => x.o.p),
     stage: batch?.[0].kind,
     route: batch?.[0].route,
     image: photo ? image : undefined,
@@ -507,11 +510,57 @@ async function dispatch() {
   await serial(() => {
     expire(s)
     save()
+    if (!demo && (!s.backupError || Date.now() - s.backupError > 3600000)) {
+      try {
+        dailyBackup(db, dbFile, s)
+        delete s.backupError
+      } catch (err) {
+        s.backupError = Date.now()
+        console.error('Backup failed', err.code || err.message)
+      }
+      save()
+    }
   })
-  if ((!demo && !outreach.allowed) || !s.enabled.some(Boolean)) return
+  if (!s.enabled.some(Boolean)) return
   for (const c of [...s.customers]) {
     await serial(async () => {
-      if (c.waiting || pending.has(c.id) || !s.globalAutopilot) return
+      const now = Date.now()
+      const hold = c.waiting
+        ? 'Waiting for reply'
+        : pending.has(c.id)
+          ? 'Pending reply'
+          : ''
+      const blocked = preview(s, c, now, outreach).filter(
+        (x) => x.at <= now && (hold || x.reason),
+      )
+      const reasons = blocked.map((x) => ({
+        order: x.o.id,
+        kind: x.kind,
+        reason: hold || x.reason,
+      }))
+      const previous = s.holds?.[c.id] || []
+      if (JSON.stringify(previous) !== JSON.stringify(reasons)) {
+        ;(s.holds ??= {})[c.id] = reasons
+        for (const item of reasons) {
+          if (
+            !previous.some(
+              (x) =>
+                x.order === item.order &&
+                x.kind === item.kind &&
+                x.reason === item.reason,
+            )
+          ) {
+            ;(s.suppressions ??= []).unshift({
+              ...item,
+              customer: c.id,
+              at: now,
+            })
+          }
+        }
+        if (s.suppressions?.length > 1000) s.suppressions.length = 1000
+        save()
+      }
+      if (hold) return
       const batch = reminderBatch(s, c, Date.now(), outreach)
       if (!batch.length) return
       for (const { o, kind } of batch) o.sent.push(kind)
@@ -533,6 +582,61 @@ async function dispatch() {
     })
   }
 }
+function audit(user, b, status) {
+  if (
+    ![
+      'backup',
+      'complaint',
+      'closePilot',
+      'startPilot',
+      'mode',
+      'staffAccount',
+      'consent',
+      'schedule',
+      'automation',
+      'globalAutopilot',
+      'toggle',
+      'verify',
+      'refund',
+      'fulfill',
+      'replace',
+      'cancel',
+      'checkout',
+      'agent',
+      'forget',
+      'publish',
+      'product',
+      'run',
+    ].includes(b.action)
+  )
+    return
+  const target =
+    s.orders.find((o) => o.id === b.order)?.id ||
+    (['mode', 'consent', 'complaint', 'checkout', 'schedule'].includes(b.action)
+      ? s.customers.find((c) => c.id === b.id)?.id
+      : undefined)
+  let detail = ''
+  if (status === 'Completed') {
+    if (b.action === 'mode') detail = b.mode
+    if (b.action === 'staffAccount') detail = b.username
+    if (b.action === 'globalAutopilot') detail = String(s.globalAutopilot)
+    if (b.action === 'toggle')
+      detail = stages[b.k][0] + (s.enabled[b.k] ? ' on' : ' off')
+    if (b.action === 'complaint')
+      detail = s.customers.find((c) => c.id === b.id).chat[b.k].complaint
+        ? 'Flagged'
+        : 'Cleared'
+  }
+  ;(s.audit ??= []).unshift({
+    at: Date.now(),
+    actor: user.username,
+    action: b.action,
+    target,
+    detail,
+    status,
+  })
+  if (s.audit.length > 1000) s.audit.length = 1000
+}
 async function action(b, user) {
   if (
     user.role !== 'admin' &&
@@ -546,12 +650,31 @@ async function action(b, user) {
       'fulfill',
       'schedule',
       'gradeCase',
+      'complaint',
     ].includes(b.action)
   )
     throw Error('Administrator access required')
   const c = s.customers.find((x) => x.id === b.id),
     o = s.orders.find((x) => x.id === b.order)
   switch (b.action) {
+    case 'complaint': {
+      const m = c?.chat[b.k]
+      if (!Number.isSafeInteger(b.k) || m?.role !== 'customer')
+        throw Error('Select an inbound message')
+      m.complaint = !m.complaint
+      return
+    }
+    case 'startPilot':
+      startPilot(s, b)
+      return
+    case 'closePilot':
+      closePilot(s)
+      return
+    case 'backup':
+      save()
+      s.lastBackup = backup(db, dbFile)
+      delete s.backupError
+      return
     case 'suite':
       return saveSuite(s, b)
     case 'gradeCase':
@@ -876,12 +999,18 @@ createServer(async (req, res) => {
         '/core.mjs',
         '/automation.mjs',
         '/payments.mjs',
+        '/pilot.mjs',
+        '/analytics.mjs',
       ].includes(path) ||
       path.startsWith('/checkout/')
     ) {
-      const file = ['/core.mjs', '/automation.mjs', '/payments.mjs'].includes(
-        path,
-      )
+      const file = [
+        '/core.mjs',
+        '/automation.mjs',
+        '/payments.mjs',
+        '/pilot.mjs',
+        '/analytics.mjs',
+      ].includes(path)
         ? 'src' + path
         : path === '/app.js' || path === '/style.css'
           ? 'assets' + path
@@ -922,8 +1051,13 @@ createServer(async (req, res) => {
       return out(queueFor(s))
     }
     if (path === '/action' && b.action === 'run') {
-      if (team.current(token)?.role !== 'admin') return out({}, 403)
+      const operator = team.current(token)
+      if (operator?.role !== 'admin') return out({}, 403)
       await run()
+      await serial(() => {
+        audit(operator, b, 'Completed')
+        save()
+      })
       return out({})
     }
     await serial(async () => {
@@ -1081,6 +1215,7 @@ createServer(async (req, res) => {
             factHistory: undefined,
             factTypes,
             user,
+            backupAvailable: user.role === 'admin' && dbFile !== ':memory:',
             team: user.role === 'admin' ? team.list() : undefined,
             canLoadSample:
               JSON.stringify(s.policyDraft) === JSON.stringify(defaults),
@@ -1095,7 +1230,16 @@ createServer(async (req, res) => {
             checkout: !!e.CHECKOUT_URL && !!e.CHECKOUT_KEY,
             connected: !!e.EVOLUTION_URL && !!e.EVOLUTION_KEY,
           })
-        if (path === '/action') return out((await action(b, user)) || {})
+        if (path === '/action') {
+          try {
+            const result = await action(b, user)
+            audit(user, b, 'Completed')
+            return out(result || {})
+          } catch (error) {
+            audit(user, b, 'Rejected')
+            throw error
+          }
+        }
         return out({}, 404)
       } finally {
         save()

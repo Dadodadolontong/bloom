@@ -1,3 +1,4 @@
+import { isControl } from './pilot.mjs'
 const day = 86400000
 export const defaults = {
   timing: [3, 7, 24, 0, 7],
@@ -62,6 +63,7 @@ export function timeline(s, o, date) {
 export function blocked(s, c, now) {
   const cfg = s.automation || defaults
   if (s.globalAutopilot === false) return 'Global pause'
+  if (isControl(s, c, now)) return 'Control group'
   if (!c.consent) return 'No consent'
   if (c.mode !== 'Autopilot' || c.waiting) return 'Staff control'
   if (c.pause > now) return 'Snoozed'

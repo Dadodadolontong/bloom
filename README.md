@@ -143,11 +143,37 @@ Admins can record a verified transaction in Orders using the same reference as t
 
 Run focused tests with `node --test tests/automation.test.mjs tests/dispatch.test.mjs tests/integration.test.mjs`. The dispatch test uses synthetic records and local mock endpoints.
 
+## Pilot report
+
+Open Dashboard → Pilot report as admin. The overview retains the all-time repeat rate. The pilot report counts first-time buyers whose entire measurement window has elapsed. Choose the window using expected product lifetimes before starting. The defaults are 60 days and 80% treatment. The period filter only affects the sales and service section.
+
+- Start pilot locks these settings for one prospective pilot. Each consenting first-time buyer is randomly assigned on verified payment. Existing buyers and buyers without consent at first payment are outside the experiment. Their normal service settings continue. Enrollment does not enable messaging.
+- Treatment follows normal automation eligibility. Control gets inbound service with all scheduled reminders held. Close enrollment stops new assignments permanently and preserves each control hold until its window has elapsed. Leave the pilot open until the intended enrollment target is reached.
+- A distinct second qualifying order paid by the end of the window counts as a conversion. Repeat revenue sums subsequent payments in the window less refunds. Per-buyer values include zero-repeat buyers. Cancelled and fully refunded orders are ignored. If the assigned first purchase is invalidated the member is excluded without reassignment. Group differences use mature buyers only. Treat small-sample results as descriptive.
+- Checkout conversion uses links created during the selected period. Reminder conversion uses submitted or simulated messages with tracked products whose seven-day window ended in that period. Each order credits at most the latest matching reminder. Old messages without product tracking are excluded. Opt-out rate counts recipients who disabled reminders after a reminder in the period. Mark complaints on inbound messages in Inbox. Complaint counts use distinct customers and the original message date. Open handoffs reflect current waiting state.
+
+Automations → Operations summarizes delivery attempts, suppression reasons, unpaid orders and handoffs outstanding at least 30 minutes. A suppression is recorded when the reason changes for a due stage. Repeated identical minute checks are deduplicated. The database retains the latest 1,000 suppression events and 1,000 sensitive actions. The UI lists the most recent 100 of each. Use Settings → Backups and access to review account, payment, automation, handoff and pilot actions. Only admins can operate the pilot or create snapshots.
+
+## Backup and restore
+
+The running live server checks daily backup eligibility each minute and keeps seven scheduled SQLite snapshots in a private directory named after DB_FILE with the suffix .backups. Manual snapshots created in Settings are retained separately. The demo supports manual snapshots with a file-backed database. An in-memory test instance has no backups. Snapshots include customer data, staff password hashes, encrypted provider keys and images. Restrict directory access and keep protected copies off the application volume. Environment variables and the original administrator password must be retained separately.
+
+Verify a snapshot and restore to an unused file with Node.js 22.22.2 or later. Replace the example filename with the verified snapshot name shown in Settings.
+
+```powershell
+node src/backup.mjs verify ./live.sqlite.backups/SNAPSHOT.sqlite
+node src/backup.mjs restore ./live.sqlite.backups/SNAPSHOT.sqlite ./restored.sqlite
+```
+
+Restore verifies integrity and expected tables before and after copying and refuses existing destinations. Stop the original server before switching DB_FILE to the restored file. Keep live outreach disabled and webhook traffic disconnected until staff have reconciled payments, provider submissions and changes since the backup. For Compose use the mounted data directory and update the service database path. A local snapshot alone does not protect against loss of the volume.
+
+Use `node --test tests/pilot.test.mjs` for cohort math and assignment, `node --test tests/dispatch.test.mjs` for the local provider and restore drill, and `node --test tests/integration.test.mjs` for gateway and role checks. Run `npm run browser` and `node tests/staff-browser.mjs` on Windows with Edge. Before starting a live pilot verify inbound service, template approval, opt-out, takeover and payment callbacks with controlled staging accounts.
+
 ## Pilot limits
 
 Model drafts can be inaccurate and keyword escalation is incomplete. Review catalog claims and supervise conversations in Copilot first. Only the CRM's takeover button pauses the agent. Sending from a separate phone does not switch modes.
 
-Before production, validate staff access and provider-specific consent, test approved templates with controlled staging accounts, and add backup, restore and delivery reconciliation procedures. The app serializes requests and stores one SQLite state document for small pilots. The product plan in PLAN.md includes future work.
+Before production, validate staff access and provider-specific consent, test approved templates with controlled staging accounts, exercise snapshot recovery and reconcile uncertain deliveries. The app serializes requests and stores one SQLite state document for small pilots. The product plan in PLAN.md includes future work.
 
 ## Sales agent configuration
 

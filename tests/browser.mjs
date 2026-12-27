@@ -22,7 +22,9 @@ try {
     console.log(d.message())
     if (
       d.type() === 'confirm' &&
-      d.message().startsWith('Replace the published')
+      /^(Replace the published|Start the reminder experiment|Permanently stop enrollment)/.test(
+        d.message(),
+      )
     )
       return d.accept()
     await d.dismiss()
@@ -263,7 +265,7 @@ try {
   }))
     await userForm.locator('[name=' + name + ']').fill(value)
   await click('Continue')
-  await page.getByText('staff.demo').waitFor()
+  await page.getByRole('cell', { name: 'staff.demo', exact: true }).waitFor()
   await click('Inbox')
   await click('Autopilot')
   await page.locator('[data-do="mode:Autopilot"].active').waitFor()
@@ -413,6 +415,27 @@ try {
   await page.locator('dialog [name=amount]').fill('100')
   await click('Continue')
   await page.getByText('Refunded Rp100', { exact: true }).first().waitFor()
+  await click('Inbox')
+  await click('Flag complaint')
+  await page.getByRole('button', { name: 'Clear complaint' }).first().waitFor()
+  await click('Dashboard')
+  await click('Pilot report')
+  await page.getByText('First to second purchase', { exact: true }).waitFor()
+  await page.locator('input[name=windowDays]').fill('45')
+  await click('Start pilot')
+  await page.getByText('Enrolling', { exact: true }).waitFor()
+  await page.getByText('45-day window', { exact: true }).waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  )
+  await click('Close enrollment')
+  await page.getByText('Enrollment closed', { exact: true }).waitFor()
+  await click('Settings')
+  await page.getByText('Recent sensitive actions').click()
+  await page.getByText('startPilot', { exact: true }).waitFor()
   console.log('Browser checks passed')
 } finally {
   await browser?.close()

@@ -44,7 +44,7 @@ try {
   for (const [k, v] of Object.entries(account))
     await page.locator('dialog [name=' + k + ']').fill(v)
   await click('Continue')
-  await page.getByText('test.cs').waitFor()
+  await page.getByRole('cell', { name: 'test.cs', exact: true }).waitFor()
   await click('Sign out')
   await login(account.username, account.password)
   await page.getByRole('heading', { name: 'Inbox', exact: true }).waitFor()

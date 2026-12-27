@@ -336,6 +336,22 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     const waiting = await (await api('cs-queue')).json()
     assert.equal(waiting[0].count, 2)
     assert.equal((await state()).team, undefined)
+    for (const action of [
+      'startPilot',
+      'closePilot',
+      'backup',
+      'automation',
+      'verify',
+      'refund',
+    ]) {
+      assert.equal(
+        (await api('action', { action, windowDays: 60, treatment: 80 })).status,
+        400,
+      )
+    }
+    assert.equal((await state()).audit, undefined)
+    assert.equal((await state()).pilot, undefined)
+    assert.equal((await api('action', { action: 'run' })).status, 403)
     assert.equal((await state()).user.id, team[0].id)
     assert.equal((await api('action', staff)).status, 400)
     assert.equal((await api('whatsapp')).status, 403)

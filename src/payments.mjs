@@ -1,3 +1,4 @@
+import { enroll } from './pilot.mjs'
 import { pay, sellingUnit, day, qualifies } from './core.mjs'
 import { defaults } from './automation.mjs'
 
@@ -99,6 +100,7 @@ export function reconcile(s, o, b, actor = 'Gateway', now = Date.now()) {
     }
     delete o.legacyHold
     pay(s, o, now)
+    enroll(s, o)
   }
   audit(o, type, actor, reference, amount, now)
   if (o.restocked) o.audit.at(-1).restocked = o.restocked

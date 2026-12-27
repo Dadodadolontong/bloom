@@ -117,6 +117,30 @@ header {
   border-bottom: 1px solid #ececf3;
 }
 
+.pilot-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.pilot-kpis div {
+  background: #f7f7fc;
+  border-radius: 12px;
+  padding: 14px;
+}
+.pilot-kpis strong {
+  display: block;
+  font-size: 21px;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+.snapshot-name {
+  overflow-wrap: anywhere;
+}
+.bubble .link {
+  font-size: 12px;
+  padding: 0 5px;
+}
 form[data-action='automation'] .row {
   border-top: 1px solid #eeeef4;
   padding: 8px 0;

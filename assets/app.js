@@ -1,3 +1,4 @@
+import { analytics } from '/analytics.mjs'
 import { stages } from '/automation.mjs'
 import { balance } from '/payments.mjs'
 import {
@@ -296,6 +297,239 @@ function customers(list) {
     }),
   )
 }
+let reportOpen = false
+const percent = (n) => (n === null ? '—' : (100 * n).toFixed(1) + '%')
+const amount = (n) => (n === null ? '—' : money(Math.round(n)))
+const conversion = (n, d) => (d ? percent(n / d) + ' · ' + n + ' / ' + d : '—')
+function pilotReport() {
+  const r = analytics(s, period),
+    p = s.pilot
+  const rows = [['All buyers', r.overall]]
+  if (p) rows.push(['Treatment', r.treatment], ['Control', r.control])
+  const rate = r.overall.rate
+  const stats = [
+    ['Net repeat revenue', money(r.repeatRevenue)],
+    ['Average order value', amount(r.average)],
+    [
+      'Average reorder interval',
+      r.averageDays === null ? '—' : r.averageDays.toFixed(1) + ' days',
+    ],
+    ['Checkout conversion', conversion(r.completed, r.checkouts)],
+    ['7-day reminder conversion', conversion(r.converted, r.attempts)],
+    ['Opt-outs after reminders', conversion(r.optOuts, r.recipients)],
+    ['Customers with complaints', r.complaints],
+    ['Unanswered handoffs now', r.unanswered],
+  ]
+  return (
+    '<article class="stack"><div class="row"><h2>First to second purchase</h2>' +
+    pill(r.days + '-day window', 'purple') +
+    '</div><div class="pilot-kpis">' +
+    [
+      ['All mature buyers', percent(rate)],
+      [
+        'Treatment minus control',
+        r.lift === null ? '—' : (100 * r.lift).toFixed(1) + ' pp',
+      ],
+      ['Extra repeat revenue per buyer', amount(r.incremental)],
+    ]
+      .map(
+        ([label, value]) =>
+          '<div><small>' +
+          label +
+          '</small><strong>' +
+          value +
+          '</strong></div>',
+      )
+      .join('') +
+    '</div><p>Only buyers with a complete window count toward conversion. Figures below cover all first purchases, independent of the period selector.</p>' +
+    table(
+      [
+        'Group',
+        'Enrolled',
+        'Waiting',
+        'Excluded',
+        'Mature',
+        'Repeat buyers',
+        'Conversion',
+        'Repeat revenue',
+        'Per buyer',
+      ],
+      rows.map(([label, x]) => [
+        label,
+        x.enrolled,
+        x.waiting,
+        x.excluded,
+        x.mature,
+        x.repeat,
+        percent(x.rate),
+        money(x.revenue),
+        amount(x.perBuyer),
+      ]),
+    ) +
+    '<p>Cancelled and fully refunded orders are excluded. Buyers whose original pilot purchase no longer qualifies stay assigned and are excluded from the comparison. A dash means there is no eligible denominator. Differences are descriptive.</p></article>' +
+    '<article class="stack"><div class="row"><h2>Reminder experiment</h2>' +
+    pill(
+      !p ? 'Not started' : p.closed ? 'Enrollment closed' : 'Enrolling',
+      p && !p.closed ? 'green' : '',
+    ) +
+    '</div>' +
+    (p
+      ? '<p>Started ' +
+        h(new Date(p.started).toLocaleString()) +
+        ' · ' +
+        p.treatment +
+        '% treatment · ' +
+        (100 - p.treatment) +
+        '% control · ' +
+        r.days +
+        ' days</p>' +
+        table(
+          ['Mature group', 'Opt-outs', 'Complaints', 'Still unanswered'],
+          rows
+            .slice(1)
+            .map(([label, x]) => [
+              label,
+              conversion(x.optOuts, x.mature),
+              conversion(x.complaints, x.mature),
+              x.unanswered,
+            ]),
+        ) +
+        (p.closed
+          ? '<p>Enrollment ended ' +
+            h(new Date(p.closed).toLocaleString()) +
+            '. Existing control buyers remain protected through the end of their window.</p>'
+          : btn('Close enrollment', 'closePilot'))
+      : '<p>Enroll consenting customers at their first verified purchase. Treatment follows enabled automations. Control receives inbound service only. Starting locks the allocation and window for this pilot. It leaves delivery settings unchanged.</p><form data-action="startPilot" class="row">' +
+        field('Window in days (1–365)', 'windowDays', 60, 'number') +
+        field('Treatment share (1–99%)', 'treatment', 80, 'number') +
+        '<button class="primary">Start pilot</button></form>') +
+    '<p>' +
+    (!s.globalAutopilot ? 'Global Autopilot is paused. ' : '') +
+    (!s.demo && !s.outreach.allowed ? 'Live outreach is disabled. ' : '') +
+    (!s.enabled.some(Boolean) ? 'No follow-up stages enabled. ' : '') +
+    '</p></article>' +
+    '<article class="stack"><h2>Sales and service · last ' +
+    period +
+    ' days</h2><div class="pilot-kpis">' +
+    stats
+      .map(
+        ([label, value]) =>
+          '<div><small>' +
+          label +
+          '</small><strong>' +
+          value +
+          '</strong></div>',
+      )
+      .join('') +
+    '</div><p>Checkout conversion uses links created during the period. Reminder conversion uses tracked messages whose seven-day observation window ended in this period. Each purchase credits only the latest matching reminder. Opt-outs use distinct recipients. Staff flag complaints on incoming messages in Inbox.</p></article>'
+  )
+}
+function operationSummary(history) {
+  const since = Date.now() - 7 * day
+  const holds = s.suppressions || []
+  const recent = history.filter((x) => x.at >= since)
+  const late = s.customers
+    .filter((c) => c.waiting?.assigned <= Date.now() - 1800000)
+    .sort((a, b) => a.waiting.assigned - b.waiting.assigned)
+  const pendingOrders = s.orders.filter((o) => !o.paid && !o.cancelled)
+  const now = Date.now()
+  const stats = [
+    [
+      'Submitted or simulated',
+      recent.filter((x) => ['Submitted', 'Simulated'].includes(x.status))
+        .length,
+    ],
+    ['Failed', recent.filter((x) => x.status === 'Failed').length],
+    ['Unconfirmed', recent.filter((x) => x.status === 'Unconfirmed').length],
+    ['Suppression events', holds.filter((x) => x.at >= since).length],
+    ['Pending payments now', pendingOrders.length],
+    ['Handoffs over 30 min', late.length],
+  ]
+  return (
+    '<article class="stack"><h2>Operations · last 7 days</h2><div class="pilot-kpis">' +
+    stats
+      .map(
+        ([label, value]) =>
+          '<div><small>' +
+          label +
+          '</small><strong>' +
+          value +
+          '</strong></div>',
+      )
+      .join('') +
+    '</div><details><summary>Outstanding handoffs over 30 minutes</summary>' +
+    table(
+      ['Customer', 'Waiting', ''],
+      late.map((c) => [
+        h(c.name),
+        duration(now - c.waiting.assigned),
+        btn('Open chat →', 'chat:' + c.id, 'link'),
+      ]),
+    ) +
+    '</details><details><summary>Pending payment queue</summary>' +
+    table(
+      ['Customer', 'Order', 'Amount', ''],
+      pendingOrders.map((o) => [
+        h(client(o.customer).name),
+        h(orderName(o)),
+        money(o.total),
+        btn('Review orders', 'nav:Orders', 'link'),
+      ]),
+    ) +
+    '</details><details><summary>Suppressed reminders</summary>' +
+    table(
+      ['Time', 'Customer', 'Stage', 'Reason'],
+      holds
+        .slice(0, 100)
+        .map((x) => [
+          h(new Date(x.at).toLocaleString()),
+          h(client(x.customer)?.name),
+          h(stages[x.kind]?.[0]),
+          h(x.reason),
+        ]),
+    ) +
+    '</details></article>'
+  )
+}
+function safeguards() {
+  const last = s.lastBackup
+  return (
+    '<article class="stack"><h2>Backups and access</h2>' +
+    (s.backupAvailable
+      ? '<p>Live databases receive a daily snapshot. Backups include customer records and server credentials stored in SQLite. Keep the backup directory private.</p>' +
+        (s.backupError
+          ? '<p>Scheduled backup failed. Check disk space and permissions.</p>'
+          : '') +
+        (last
+          ? '<p>Verified ' +
+            h(new Date(last.at).toLocaleString()) +
+            ' · ' +
+            last.customers +
+            ' customers · ' +
+            last.orders +
+            ' orders</p><p class="snapshot-name">' +
+            h(last.name) +
+            '</p>'
+          : '<p>No verified snapshot yet.</p>') +
+        btn('Create verified backup', 'backup')
+      : '<p>Backups require a persistent database.</p>') +
+    '<p>Administrators manage experiments, financial corrections, staff, backups and automation. CS staff can flag complaints, assist customers and fulfill orders.</p><details><summary>Recent sensitive actions</summary>' +
+    table(
+      ['Time', 'Actor', 'Action', 'Target', 'Detail', 'Result'],
+      (s.audit || [])
+        .slice(0, 100)
+        .map((x) => [
+          h(new Date(x.at).toLocaleString()),
+          h(x.actor),
+          h(x.action),
+          h(x.target),
+          h(x.detail),
+          pill(x.status),
+        ]),
+    ) +
+    '</details></article>'
+  )
+}
 function dashboard() {
   const now = Date.now(),
     orders = s.orders.filter(qualifies).sort((a, b) => a.paid - b.paid),
@@ -486,7 +720,7 @@ function inbox() {
     '</b><div class="chat">' +
     c.chat
       .map(
-        (m) =>
+        (m, i) =>
           '<div class="bubble ' +
           (m.role === 'customer' ? '' : 'own') +
           '"><small>' +
@@ -496,6 +730,13 @@ function inbox() {
           date(m.at) +
           ' ' +
           h(m.status) +
+          (m.role === 'customer'
+            ? btn(
+                m.complaint ? 'Clear complaint' : 'Flag complaint',
+                'complaint:' + i,
+                'link',
+              )
+            : '') +
           '</small><br>' +
           (m.image
             ? '<img class="chat-product" alt="Product photo" src="/images/' +
@@ -538,10 +779,12 @@ function automationPage() {
         item.route === 'Template'
           ? 'Approved template · ' + items.map((x) => orderName(x.o)).join(', ')
           : reminderText(s, items)
-      const status = s.generating.includes(c.id)
-        ? 'Pending reply'
-        : item.reason ||
-          (group ? 'Ready' : item.ready ? 'Waiting turn' : 'Scheduled')
+      const status = c.waiting
+        ? 'Waiting for reply'
+        : s.generating.includes(c.id)
+          ? 'Pending reply'
+          : item.reason ||
+            (group ? 'Ready' : item.ready ? 'Waiting turn' : 'Scheduled')
       plans.push({
         at: item.at,
         row: [
@@ -556,6 +799,7 @@ function automationPage() {
     }
     for (const m of c.chat.filter((m) => m.reminder))
       history.push({
+        status: m.status,
         at: m.at,
         row: [
           h(c.name),
@@ -602,6 +846,7 @@ function automationPage() {
       .map(([title, key]) => field(title, key, cfg[key], 'number'))
       .join('') +
     '</div><button class="primary">Save automation settings</button></form></article>' +
+    operationSummary(history) +
     '<article class="stack"><h2>Upcoming messages</h2><p>Scheduled times use your local time. Eligibility is checked again at send time. Outside a session, the template service supplies the approved wording.</p>' +
     table(
       [
@@ -1076,7 +1321,7 @@ function content() {
     case 'Response times':
       return performancePage()
     case 'Dashboard':
-      return dashboard()
+      return reportOpen ? pilotReport() : dashboard()
     case 'Inbox':
       return inbox()
     case 'Customers':
@@ -1117,6 +1362,7 @@ function content() {
           : 'Automatic replies and reminders are paused for all chats.') +
         '</p><p>Turning this off pauses automatic replies and scheduled reminders for existing and new chats. Manual messages and Copilot drafts remain available. Turning it back on preserves individual chat modes.</p></article>' +
         teamPanel() +
+        safeguards() +
         '<article class="stack"><h2>Connections</h2><p>Evolution API · ' +
         (s.demo
           ? 'Simulated'
@@ -1213,6 +1459,9 @@ function render() {
       ? '<p>Track sales, returning customers and upcoming reorders.</p>'
       : '') +
     '</div><span class="push"></span>' +
+    (page === 'Dashboard'
+      ? btn(reportOpen ? 'Overview' : 'Pilot report', 'pilotReport')
+      : '') +
     extra +
     '</div>' +
     content() +
@@ -1345,6 +1594,17 @@ document.onclick = (e) => {
   if (!cmd) return
   perform(async () => {
     const [a, v] = cmd.split(':')
+    if (a === 'pilotReport') {
+      reportOpen = !reportOpen
+      return render()
+    }
+    if (
+      a === 'closePilot' &&
+      !confirm(
+        'Permanently stop enrollment? Existing control windows will remain protected.',
+      )
+    )
+      return
     if (a === 'logout') {
       await api('logout', {})
       location.reload()
@@ -1567,6 +1827,11 @@ document.onsubmit = (e) => {
   const form = e.target
   perform(async () => {
     let a = form.dataset.action
+    if (
+      a === 'startPilot' &&
+      !confirm('Start the reminder experiment and lock these settings?')
+    )
+      return
     const b = a.startsWith('product')
       ? readProduct(form)
       : Object.fromEntries(new FormData(form))

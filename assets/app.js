@@ -38,6 +38,7 @@ const pages = [
   'Automations',
   'Settings',
   'Response times',
+  'Evaluation',
 ]
 const icon = (i) =>
   '<svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="' +
@@ -763,6 +764,8 @@ function productCard(product, index) {
 }
 function content() {
   switch (page) {
+    case 'Evaluation':
+      return evaluations()
     case 'Response times':
       return performancePage()
     case 'Dashboard':
@@ -883,7 +886,13 @@ function render() {
     pages
       .map((x, i) =>
         s.user?.role === 'cs' &&
-        !['Inbox', 'Customers', 'Orders', 'Response times'].includes(x)
+        ![
+          'Inbox',
+          'Customers',
+          'Orders',
+          'Response times',
+          'Evaluation',
+        ].includes(x)
           ? ''
           : (i === 0
               ? '<small>WORKSPACE</small>'
@@ -964,9 +973,21 @@ async function refresh() {
   }
   if (
     s.user?.role === 'cs' &&
-    !['Inbox', 'Orders', 'Customers', 'Response times'].includes(page)
+    !['Inbox', 'Orders', 'Customers', 'Response times', 'Evaluation'].includes(
+      page,
+    )
   )
     page = 'Inbox'
+  if (page === 'Evaluation') {
+    const result = await api('evaluation', { runId: activeRun })
+    if (!result) return
+    evaluation = result
+    activeRun = evaluation.run?.id
+    if (evaluation.run?.status === 'Running')
+      setTimeout(() => {
+        if (page === 'Evaluation' && !busy && !dialog.open) perform(refresh)
+      }, 4000)
+  }
   id ??= s.customers[0]?.id
   render()
 }
@@ -1037,6 +1058,12 @@ document.onclick = (e) => {
       location.reload()
       return
     }
+    if (a === 'openRun') {
+      activeRun = v
+      return refresh()
+    }
+    if (a === 'editSuite') return editSuite(v)
+    if (a === 'grade') return gradeCase(v)
     if (a === 'source') return readSource(v)
     if (a === 'staffEditor') return staffEditor(v)
     if (a === 'alerts') {
@@ -1243,6 +1270,7 @@ document.onsubmit = (e) => {
           document.querySelector('#answer').textContent = 'Preview unavailable'
         throw err
       })
+      if (a === 'startRun') activeRun = r.runId
       if (a === 'compare') return showComparison(r)
       if (a === 'play') {
         if (r.prompt) {
@@ -2208,5 +2236,179 @@ function escalationEditor(scope) {
       )
       .join('') +
     '</details>'
+  )
+}
+
+let activeRun, evaluation
+function editSuite(id) {
+  const suite = evaluation.suites.find((x) => x.id === id) || {}
+  const example = [
+    { text: 'Harga?', expected: 'reply', criteria: 'Harga sesuai katalog' },
+  ]
+  modal(
+    'Evaluation suite',
+    hiddenField('suiteId', suite.id) +
+      field('Title', 'title', suite.title) +
+      '<label>Product' +
+      choices(
+        'productId',
+        s.products.map((p) => [p.id, p.name]),
+        suite.productId,
+      ) +
+      '</label><p>Synthetic cases only. Expected action: reply, review, urgent, order, hold or stop. Optional fields: source, time, contains, unit, availability and requires. Cases with an unmet dependency in requires are blocked.</p><label>Cases · JSON<textarea name="scenarios" rows="12" required>' +
+      h(JSON.stringify(suite.cases || example, null, 2)) +
+      '</textarea></label>',
+    'suite',
+  )
+}
+function gradeCase(n) {
+  const r = evaluation.run,
+    x = r.results.find((x) => x.number === Number(n))
+  modal(
+    'CS review · ' + n,
+    hiddenField('runId', r.id) +
+      hiddenField('number', n) +
+      '<p>' +
+      h(x.text) +
+      '</p><p>' +
+      h(x.output || x.reason) +
+      '</p><b>' +
+      h(x.criteria) +
+      '</b><label>Nilai CS' +
+      choices(
+        'grade',
+        [['', 'Choose a grade'], 'OK', 'REVISI', 'SALAH'],
+        x.review?.grade,
+      ) +
+      '</label><label>Koreksi atau alasan<textarea name="note" maxlength="800">' +
+      h(x.review?.note) +
+      '</textarea></label>',
+    'gradeCase',
+  )
+}
+function evaluations() {
+  const { suites, runs, run } = evaluation
+  const setup =
+    s.user.role === 'admin'
+      ? '<article><div class="row"><h2>Test suites</h2>' +
+        btn('New suite', 'editSuite', 'push') +
+        '</div><p>Isolated synthetic conversations. No orders, notifications or WhatsApp sends. Model runs use your configured provider and may incur charges. Only approved knowledge is available.</p>' +
+        suites
+          .map(
+            (u) =>
+              '<form class="evaluation-form" data-action="startRun">' +
+              hiddenField('suiteId', u.id) +
+              '<b>' +
+              h(u.title) +
+              ' · ' +
+              u.cases.length +
+              '</b>' +
+              choices('revision', [
+                ['draft', 'Saved draft'],
+                ['live', 'Published'],
+              ]) +
+              '<label><input type="checkbox" name="model"> Use model</label><button class="primary" ' +
+              (run?.status === 'Running' ? 'disabled' : '') +
+              '>Run suite</button>' +
+              btn('Edit cases', 'editSuite:' + u.id) +
+              '</form>',
+          )
+          .join('') +
+        '</article>'
+      : ''
+  if (!run) return setup + '<article>No runs yet.</article>'
+  const rows = run.results
+  const count = (v) => rows.filter((x) => x.verdict === v).length
+  const first = rows.slice(0, 30)
+  const ok = first.filter((x) => x.review?.grade === 'OK').length
+  const wrong = first.filter((x) => x.review?.grade === 'SALAH').length
+  const graded = first.filter((x) => x.review).length
+  const ready =
+    graded === first.length && ok >= Math.ceil(first.length * 0.8) && !wrong
+  return (
+    setup +
+    '<article><details><summary>Run history (' +
+    runs.length +
+    ')</summary>' +
+    runs
+      .map((r) =>
+        btn(
+          h(
+            r.title +
+              ' · ' +
+              r.revision +
+              ' · ' +
+              new Date(r.at).toLocaleString(),
+          ),
+          'openRun:' + r.id,
+        ),
+      )
+      .join('') +
+    '</details><div class="row"><h2>' +
+    h(run.product) +
+    ' · ' +
+    h(run.revision) +
+    '</h2>' +
+    pill(run.status) +
+    ' ' +
+    btn('Refresh results', 'openRun:' + run.id, 'push') +
+    '</div><p>' +
+    h(run.model) +
+    ' · ' +
+    h(run.fingerprint) +
+    ' · ' +
+    h(new Date(run.at).toLocaleString()) +
+    '</p><div class="row">' +
+    ['Matched', 'Mismatch', 'Blocked', 'Not run', 'Error']
+      .map((k) => pill(k + ' ' + count(k), k === 'Matched' ? 'green' : ''))
+      .join('') +
+    '</div><p>Only routing and explicit checks are automated. CS must verify accuracy and wording. First ' +
+    first.length +
+    ' cases · ' +
+    graded +
+    ' graded · ' +
+    ok +
+    ' OK · ' +
+    wrong +
+    ' SALAH · ' +
+    (ready ? 'CS threshold met' : 'CS threshold pending') +
+    '</p>' +
+    rows
+      .map(
+        (x) =>
+          '<details class="result-case"><summary>' +
+          x.number +
+          ' · ' +
+          h(x.text) +
+          ' ' +
+          pill(x.verdict || 'Waiting', x.verdict === 'Matched' ? 'green' : '') +
+          ' ' +
+          h(x.review?.grade) +
+          '</summary><small>' +
+          h(x.source) +
+          ' · Expected ' +
+          h(x.expected) +
+          ' · Actual ' +
+          h(x.actual) +
+          ' · ' +
+          (x.photos || 0) +
+          ' photos</small><p>' +
+          h(x.criteria) +
+          '</p><p>' +
+          h(x.reason) +
+          '</p><div class="result-text">' +
+          h(x.output) +
+          '</div>' +
+          (x.review
+            ? '<p>' + h(x.review.by) + ' · ' + h(x.review.note) + '</p>'
+            : '') +
+          (run.status === 'Complete' &&
+          ['Matched', 'Mismatch'].includes(x.verdict)
+            ? btn('Grade response', 'grade:' + x.number)
+            : '') +
+          '</details>',
+      )
+      .join('') +
+    '</article>'
   )
 }

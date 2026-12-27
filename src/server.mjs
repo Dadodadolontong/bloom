@@ -1,3 +1,4 @@
+import { saveSuite, createRun, executeRun, score } from './evaluation.mjs'
 import {
   evaluate,
   schedule,
@@ -92,6 +93,9 @@ s.agent ??= {
   tone: s.tone,
   copilot: false,
 }
+s.runs ??= []
+for (const run of s.runs)
+  if (run.status === 'Running') run.status = 'Interrupted'
 const pending = new Map()
 save()
 const team = teamStore(db, e.ADMIN_PASSWORD)
@@ -448,12 +452,32 @@ async function action(b, user) {
       'suggest',
       'add',
       'fulfill',
+      'gradeCase',
     ].includes(b.action)
   )
     throw Error('Administrator access required')
   const c = s.customers.find((x) => x.id === b.id),
     o = s.orders.find((x) => x.id === b.order)
   switch (b.action) {
+    case 'suite':
+      return saveSuite(s, b)
+    case 'gradeCase':
+      score(s, b, user)
+      return
+    case 'startRun': {
+      if (s.runs.some((r) => r.status === 'Running'))
+        throw Error('An evaluation is already running')
+      const job = createRun(s, b)
+      s.runs.unshift(job.run)
+      save()
+      setImmediate(() =>
+        executeRun(job, b.model === 'on', e, keys, save).catch(() => {
+          job.run.status = 'Interrupted'
+          save()
+        }),
+      )
+      return { runId: job.run.id }
+    }
     case 'serviceHours':
       s.policyDraft.hours = schedule(b)
       return
@@ -856,6 +880,18 @@ createServer(async (req, res) => {
             qr: qr?.startsWith('data:image/png;base64,') ? qr : null,
           })
         }
+        if (path === '/evaluation')
+          return out({
+            suites: user.role === 'admin' ? s.suites || [] : [],
+            runs: s.runs.map(({ id, title, at, revision, status }) => ({
+              id,
+              title,
+              at,
+              revision,
+              status,
+            })),
+            run: s.runs.find((x) => x.id === b.runId) || s.runs[0],
+          })
         if (path === '/state')
           return out({
             ...(user.role === 'admin'
@@ -886,6 +922,8 @@ createServer(async (req, res) => {
                     ].slice(0, 30),
                   }))
                 : undefined,
+            runs: undefined,
+            suites: undefined,
             factHistory: undefined,
             factTypes,
             user,

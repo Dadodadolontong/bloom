@@ -164,3 +164,9 @@ Link a product to a brand under AI Agent → Brand profiles. Set brand-wide rule
 ## Escalation priorities
 
 Use AI Agent for shared triggers and CS business hours, or Product AI rules for product triggers. Enter local service days, timezone, opening and closing times and explicit holiday dates. Alerts are independent of working hours. The highest matching priority wins. Open, closed and urgent acknowledgments are drafts for a staff member to review and send. They do not count as replies until submitted. Maintain the holiday list manually. Test with `node --test tests/escalation.test.mjs`.
+
+## Evaluation
+
+Open Evaluation as admin to add a JSON suite and choose a product, saved draft or published revision. Each numbered case starts with only the selected product in focus. Add a synthetic message in text, an expected route (reply, review, urgent, order, hold, stop) and CS grading criteria. Optional fields include source, unit (selling unit ID), contains, ISO time, availability and requires. A nonempty requires marks a case blocked by an external dependency. No order, payment, notification or WhatsApp operation is executed.
+
+Offline runs are the default. Unresolved generation is marked Not run. Selecting Use model sends synthetic prompts, selected policy instructions and relevant store context to the configured provider, which can incur costs. Use only with authorization. Each run captures the suite, results and configuration fingerprint. Interrupted runs must be restarted. Staff can grade completed replies as OK, REVISI or SALAH. Automated route matches do not imply approval. The 80% CS target uses the first 30 items, requires all graded and zero SALAH. It is an advisory review indicator, not automatic publication. Run `node --test tests/evaluation.test.mjs` and `node tests/browser.mjs`.

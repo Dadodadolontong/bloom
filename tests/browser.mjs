@@ -359,6 +359,23 @@ try {
   await escalation.locator('[name=phrases]').fill('example issue')
   await escalation.locator('button').click()
   await local.getByText('Escalation priorities (1)').waitFor()
+  await click('Evaluation')
+  await click('New suite')
+  await page.locator('dialog [name=title]').fill('Synthetic evaluation')
+  await page
+    .locator('dialog [name=scenarios]')
+    .fill(
+      JSON.stringify([
+        { text: 'admin', criteria: 'Send to CS', expected: 'review' },
+      ]),
+    )
+  await click('Continue')
+  await click('Run suite')
+  await page.locator('.result-case summary').first().click()
+  await click('Grade response')
+  await page.locator('dialog [name=grade]').selectOption('OK')
+  await click('Continue')
+  await page.getByText(/CS threshold met/).waitFor()
   console.log('Browser checks passed')
 } finally {
   await browser?.close()

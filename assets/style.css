@@ -933,3 +933,35 @@ article .library {
   padding: 10px;
   font-weight: 600;
 }
+
+.evaluation-form {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 14px 0;
+  border-top: 1px solid #ededf4;
+}
+.evaluation-form select {
+  width: auto;
+}
+.evaluation-form label {
+  margin: 0;
+}
+.result-case summary {
+  overflow-wrap: anywhere;
+}
+.result-text {
+  white-space: pre-wrap;
+  padding: 12px;
+  background: #f6f5fe;
+  border-radius: 12px;
+  margin: 10px 0;
+}
+.result-case .pill {
+  float: right;
+}
+dialog form[data-action='suite'] {
+  max-height: 72vh;
+  overflow: auto;
+}

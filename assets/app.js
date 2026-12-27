@@ -1,6 +1,9 @@
 import {
   money,
   due,
+  schedules,
+  purchaseProfile,
+  qualifies,
   day,
   orderName,
   priced,
@@ -135,8 +138,125 @@ async function api(path, b = {}) {
 const action = (b) => api('action', { id, ...b })
 const colors = ['#7454ef', '#39bda1', '#ffb648']
 const dot = (i) => '<i class="dot" style="background:' + colors[i] + '"></i>'
-function stage(c) {
-  const { date: d, o } = due(s, c)
+let segment = 'All customers'
+function matchesSegment(c) {
+  const p = purchaseProfile(s, c)
+  return (
+    segment === 'All customers' ||
+    segment === p.segment ||
+    (segment === 'Inactive' && p.inactive) ||
+    schedules(s, c).some((row) => segment === stage(c, row))
+  )
+}
+function customerFilters() {
+  return (
+    '<div class="row"><label>Customer group<select id="segment">' +
+    [
+      'All customers',
+      'New lead',
+      'First-time buyer',
+      'Repeat buyer',
+      'Due soon',
+      'Overdue',
+      'Inactive',
+    ]
+      .map(
+        (x) =>
+          '<option ' +
+          (x === segment ? 'selected' : '') +
+          '>' +
+          x +
+          '</option>',
+      )
+      .join('') +
+    '</select></label>' +
+    (s.user.role === 'admin'
+      ? '<form class="row push" data-action="inactivity"><label>Inactive after (days)<input type="number" name="days" min="1" max="3650" required value="' +
+        (s.inactiveDays ?? 90) +
+        '"></label><button>Save</button></form>'
+      : '') +
+    '</div>'
+  )
+}
+function profile(c) {
+  const p = purchaseProfile(s, c)
+  const stamp = (t) => h(new Date(t).toLocaleString())
+  const events = [
+    ...(c.consentHistory || []).map((x) => ({
+      at: x.at,
+      text: x.source + (x.enabled ? ' enabled' : ' disabled') + ' reminders',
+    })),
+    ...c.chat
+      .filter((m) => m.reminder)
+      .map((m) => ({ at: m.at, text: m.status + ' · ' + m.text })),
+  ].sort((a, b) => b.at - a.at)
+  return (
+    '<div class="row"><h2>' +
+    h(c.name) +
+    '</h2>' +
+    btn('Close', 'close', 'push') +
+    '</div>' +
+    pill(p.segment) +
+    (p.inactive ? pill('Inactive') : '') +
+    '<p>' +
+    money(p.total) +
+    ' lifetime · ' +
+    p.count +
+    ' paid orders · ' +
+    money(p.average) +
+    ' average order</p><p>Average time between purchases · ' +
+    (p.interval === null ? '—' : p.interval.toFixed(1) + ' days') +
+    '</p><p>Top products · ' +
+    (p.frequent
+      .map(([i, n]) => h(s.products[i].name) + ' (' + n + ')')
+      .join(', ') || '—') +
+    '</p><hr><h3>Replenishment</h3>' +
+    (schedules(s, c)
+      .filter((x) => x.date)
+      .map(
+        ({ o, date, contact }) =>
+          '<h4>' +
+          h(orderName(o)) +
+          '</h4><p>Estimated depletion · ' +
+          stamp(date) +
+          '<br>Reminder · ' +
+          stamp(contact) +
+          ' (' +
+          h(o.remindSource || 'Automatic') +
+          ')' +
+          (o.sent.includes(1) ? ' · Attempted' : '') +
+          '</p>' +
+          '<form data-action="schedule"><input type="hidden" name="order" value="' +
+          h(o.id) +
+          '"><label>Reminder time (local)<input name="time" type="datetime-local" required></label><label>Requested by<select name="source"><option>Staff</option><option>Customer request</option></select></label><button>Set reminder</button></form>' +
+          (o.remindAt
+            ? btn('Restore automatic date', 'resetDate:' + o.id, 'link')
+            : ''),
+      )
+      .join('') || '<p>No active schedules</p>') +
+    '<hr><h3>Active checkouts</h3>' +
+    (p.links
+      .map(
+        (o) =>
+          '<p><a target="_blank" rel="noopener" href="' +
+          h(o.url) +
+          '">' +
+          h(orderName(o)) +
+          ' · ' +
+          money(o.total) +
+          '</a></p>',
+      )
+      .join('') || 'None') +
+    '<hr><h3>Reminders ' +
+    (c.consent ? 'enabled' : 'disabled') +
+    '</h3>' +
+    (events
+      .map((e) => '<p>' + stamp(e.at) + ' · ' + h(e.text) + '</p>')
+      .join('') || 'No recorded activity')
+  )
+}
+function stage(c, row = due(s, c)) {
+  const { date: d, o, contact } = row
   return !o
     ? 'Lead'
     : !o.paid
@@ -145,20 +265,26 @@ function stage(c) {
         ? 'Awaiting shipment'
         : d < Date.now()
           ? 'Overdue'
-          : d < Date.now() + 7 * day
+          : contact <= Date.now()
             ? 'Due soon'
             : 'Active'
 }
 function customers(list) {
   return table(
-    ['Customer', 'Last product', 'Reorder date', 'Status', 'Agent mode', ''],
+    ['Customer', 'Product', 'Reorder date', 'Status', 'Agent mode', ''],
     list.map((c) => {
-      const { date: d, o } = due(s, c)
+      const rows = schedules(s, c)
+      const row =
+        (page === 'Customers' && rows.find((x) => stage(c, x) === segment)) ||
+        rows[0] ||
+        {}
+      const { date: d, o } = row
       return [
-        person(c),
+        person(c) +
+          btn(purchaseProfile(s, c).segment, 'profile:' + c.id, 'link'),
         o ? h(orderName(o)) : '—',
         d ? date(d) : '—',
-        pill(stage(c), stage(c) === 'Active' ? 'green' : ''),
+        pill(stage(c, row), stage(c, row) === 'Active' ? 'green' : ''),
         h(c.mode),
         btn('Open chat →', 'chat:' + c.id, 'link'),
       ]
@@ -167,7 +293,7 @@ function customers(list) {
 }
 function dashboard() {
   const now = Date.now(),
-    orders = s.orders.filter((o) => o.paid).sort((a, b) => a.paid - b.paid),
+    orders = s.orders.filter(qualifies).sort((a, b) => a.paid - b.paid),
     seen = new Set(),
     repeat = new Set(),
     bars = Array.from({ length: 7 }, () => [0, 0])
@@ -186,7 +312,11 @@ function dashboard() {
   }
   const max = Math.max(1, ...bars.map((x) => x[0] + x[1]))
   const list = s.customers
-    .filter((c) => ['Overdue', 'Due soon'].includes(stage(c)))
+    .filter((c) =>
+      schedules(s, c).some((row) =>
+        ['Overdue', 'Due soon'].includes(stage(c, row)),
+      ),
+    )
     .sort((a, b) => due(s, a).date - due(s, b).date)
   const groups = [
       repeat.size,
@@ -332,6 +462,7 @@ function inbox() {
       'link',
     ) +
     btn('Create checkout', 'checkout', 'link') +
+    btn('Customer profile', 'profile:' + c.id, 'link') +
     btn('Order history', 'history', 'link') +
     (s.agent.provider !== 'local' && c.chat.some((m) => m.role === 'customer')
       ? btn(
@@ -396,23 +527,30 @@ function orders(list) {
       money(o.total),
       date(o.at),
       pill(
-        o.cancelled
-          ? 'Cancelled'
-          : o.fulfilled
-            ? 'Fulfilled'
-            : o.paid
-              ? 'Paid'
-              : 'Unpaid',
-        o.paid ? 'green' : '',
+        o.refunded
+          ? 'Refunded'
+          : o.cancelled
+            ? 'Cancelled'
+            : o.fulfilled
+              ? 'Fulfilled'
+              : o.paid
+                ? 'Paid'
+                : 'Unpaid',
+        qualifies(o) ? 'green' : '',
       ),
-      o.cancelled || o.fulfilled
-        ? ''
-        : o.paid
-          ? btn('Mark fulfilled', 'fulfill:' + o.id)
-          : (o.url
-              ? '<a href="' + h(o.url) + '" target="_blank">Checkout</a>'
-              : 'Review required') +
-            (s.demo ? btn('Cancel', 'cancel:' + o.id, 'link') : ''),
+      (qualifies(o) && s.user.role === 'admin'
+        ? btn('Record full refund', 'recordRefund:' + o.id, 'link')
+        : '') +
+        (o.refunded
+          ? ''
+          : o.cancelled || o.fulfilled
+            ? ''
+            : o.paid
+              ? btn('Mark fulfilled', 'fulfill:' + o.id)
+              : (o.url
+                  ? '<a href="' + h(o.url) + '" target="_blank">Checkout</a>'
+                  : 'Review required') +
+                (s.demo ? btn('Cancel', 'cancel:' + o.id, 'link') : '')),
     ]),
   )
 }
@@ -775,10 +913,13 @@ function content() {
     case 'Customers':
       return (
         '<article>' +
+        customerFilters() +
         customers(
-          s.customers.filter((c) =>
-            (c.name + c.phone).toLowerCase().includes(search.toLowerCase()),
-          ),
+          s.customers
+            .filter(matchesSegment)
+            .filter((c) =>
+              (c.name + c.phone).toLowerCase().includes(search.toLowerCase()),
+            ),
         ) +
         '</article>'
       )
@@ -810,8 +951,7 @@ function content() {
               ][k] +
               ' · ' +
               s.customers.filter((c) => {
-                const d = due(s, c)
-                return d.ready && d.kind === k
+                return schedules(s, c).some((d) => d.ready && d.kind === k)
               }).length +
               ' eligible</p></article>',
           )
@@ -1186,6 +1326,24 @@ document.onclick = (e) => {
       form.oninput = preview
       return preview()
     }
+    if (
+      a === 'recordRefund' &&
+      !confirm(
+        'Record a completed full refund? This only updates Bloom. It does not return money or restock inventory.',
+      )
+    )
+      return
+    if (a === 'resetDate') {
+      await action({ action: 'schedule', order: v, at: null })
+      await refresh()
+      dialog.innerHTML = profile(client(id))
+      return
+    }
+    if (a === 'profile') {
+      id = v
+      dialog.innerHTML = profile(client(id))
+      return dialog.showModal()
+    }
     if (a === 'history') {
       dialog.innerHTML =
         orders(s.orders.filter((o) => o.customer === id)) +
@@ -1207,6 +1365,10 @@ document.onclick = (e) => {
   })
 }
 document.onchange = (e) => {
+  if (e.target.id === 'segment') {
+    segment = e.target.value
+    render()
+  }
   if (e.target.id === 'provider')
     document.querySelector('#provider-fields').innerHTML = providerFields(
       e.target.value,
@@ -1224,6 +1386,7 @@ document.onsubmit = (e) => {
     const b = a.startsWith('product')
       ? readProduct(form)
       : Object.fromEntries(new FormData(form))
+    if (a === 'schedule') b.at = new Date(b.time).getTime()
     if (a === 'serviceHours') b.days = new FormData(form).getAll('daysOpen')
     if (a === 'brand') b.members = new FormData(form).getAll('members')
     if (a === 'importPages') {
@@ -1243,6 +1406,7 @@ document.onsubmit = (e) => {
     }
     if (a === 'search') {
       page = 'Customers'
+      segment = 'All customers'
       search = b.query
     } else if (a === 'login') {
       if (!(await api('login', b))) return
@@ -1270,6 +1434,11 @@ document.onsubmit = (e) => {
           document.querySelector('#answer').textContent = 'Preview unavailable'
         throw err
       })
+      if (a === 'schedule') {
+        await refresh()
+        dialog.innerHTML = profile(client(id))
+        return
+      }
       if (a === 'startRun') activeRun = r.runId
       if (a === 'compare') return showComparison(r)
       if (a === 'play') {

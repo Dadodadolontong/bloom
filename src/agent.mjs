@@ -183,7 +183,9 @@ export function context(s, c, text) {
     ),
     approved: s.products.map((p) => approvedText(s, p)),
     purchases: s.orders
-      .filter((o) => o.customer === c.id && o.paid && !o.cancelled)
+      .filter(
+        (o) => o.customer === c.id && o.paid && !o.cancelled && !o.refunded,
+      )
       .sort((a, b) => b.paid - a.paid)
       .slice(0, 4)
       .map((o) => ({

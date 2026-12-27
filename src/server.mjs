@@ -47,7 +47,9 @@ import {
   order,
   pay,
   fulfill,
-  due,
+  reminderBatch,
+  setReminder,
+  qualifies,
   reminder,
   day,
 } from './core.mjs'
@@ -278,7 +280,14 @@ async function incoming(c, text, received = Date.now()) {
   c.chat.push({ role: 'customer', text, at: received })
   const result = await evaluate(s, c, text, received)
   const d = decision(s, c, text)
-  if (result.stop) c.consent = false
+  if (result.stop) {
+    c.consent = false
+    ;(c.consentHistory ??= []).push({
+      at: received,
+      enabled: false,
+      source: 'Customer',
+    })
+  }
   if (result.pause) c.pause = Date.now() + 7 * day
   if (c.mode === 'Human') {
     const route = routing(s, c, text, received)
@@ -429,12 +438,19 @@ async function run() {
   if (!s.globalAutopilot) return
   if (!demo && e.ALLOW_REMINDERS !== '1') return
   for (const c of s.customers) {
-    const { ready, kind, o } = due(s, c)
-    if (!c.waiting && ready && s.enabled[kind] && !pending.has(c.id)) {
-      o.sent.push(kind)
+    const batch = reminderBatch(s, c)
+    if (!c.waiting && batch.length && !pending.has(c.id)) {
+      const [{ o, kind }] = batch
+      const text =
+        batch.length === 1
+          ? reminder(s, o, kind)
+          : 'Running low on ' +
+            batch.map((x) => orderName(x.o)).join(', ') +
+            '? Reply with the product you would like to reorder.'
+      for (const item of batch) item.o.sent.push(item.kind)
       c.last = Date.now()
       try {
-        await send(c, reminder(s, o, kind), 'agent', undefined, undefined, true)
+        await send(c, text, 'agent', undefined, undefined, true)
       } catch {
         save()
       }
@@ -452,6 +468,7 @@ async function action(b, user) {
       'suggest',
       'add',
       'fulfill',
+      'schedule',
       'gradeCase',
     ].includes(b.action)
   )
@@ -541,8 +558,25 @@ async function action(b, user) {
       c.draft = ''
       s.log.push({ id: c.id, mode: c.mode, at: Date.now() })
       break
+    case 'schedule':
+      setReminder(s, c, o, b.at, b.source)
+      break
+    case 'inactivity':
+      if (!Number.isSafeInteger(b.days) || b.days < 1 || b.days > 3650)
+        throw Error('Invalid inactivity period')
+      s.inactiveDays = b.days
+      break
+    case 'recordRefund':
+      if (!qualifies(o)) throw Error('Select a paid order')
+      o.refunded = Date.now()
+      break
     case 'consent':
       c.consent = !c.consent
+      ;(c.consentHistory ??= []).push({
+        at: Date.now(),
+        enabled: c.consent,
+        source: 'Staff',
+      })
       break
     case 'send':
       await send(c, b.text, 'staff', undefined, user)
@@ -898,6 +932,7 @@ createServer(async (req, res) => {
               ? s
               : {
                   demo: s.demo,
+                  inactiveDays: s.inactiveDays,
                   customers: s.customers,
                   orders: s.orders,
                   globalAutopilot: s.globalAutopilot,

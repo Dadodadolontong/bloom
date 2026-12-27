@@ -376,6 +376,22 @@ try {
   await page.locator('dialog [name=grade]').selectOption('OK')
   await click('Continue')
   await page.getByText(/CS threshold met/).waitFor()
+  await click('Customers')
+  await page.locator('#segment').selectOption({ label: 'Repeat buyer' })
+  await click('Repeat buyer')
+  const schedule = page.locator('dialog [data-action=schedule]').first()
+  await schedule.locator('[name=time]').fill('2099-01-01T09:00')
+  await schedule
+    .locator('[name=source]')
+    .selectOption({ label: 'Customer request' })
+  await schedule.locator('button').click()
+  await page
+    .locator('dialog p')
+    .filter({ hasText: '(Customer request)' })
+    .waitFor()
+  await click('Restore automatic date')
+  await page.locator('dialog p').filter({ hasText: '(Automatic)' }).waitFor()
+  await click('Close')
   console.log('Browser checks passed')
 } finally {
   await browser?.close()

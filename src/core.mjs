@@ -171,39 +171,137 @@ export function pay(s, o, time = Date.now()) {
   if (!o.paid) o.paid = time
 }
 export function fulfill(o, time = Date.now()) {
-  if (!o.paid) throw Error('Payment required')
+  if (!qualifies(o)) throw Error('Payment required')
   o.fulfilled ??= time
 }
-export function due(s, c, now = Date.now()) {
-  const list = s.orders
-    .filter((o) => o.customer === c.id && !o.cancelled)
-    .sort((a, b) => b.at - a.at)
-  const o = list[0]
-  if (!o) return {}
-  const date = o.fulfilled ? o.fulfilled + o.days * o.q * day : undefined
-  const kind =
-    !o.paid && o.url && now - o.at >= day
-      ? 2
-      : date && now >= date - 7 * day
-        ? 1
-        : date && now - o.fulfilled >= 3 * day
-          ? 0
-          : -1
+export const qualifies = (o) => Boolean(o.paid && !o.cancelled && !o.refunded)
+
+export function purchaseProfile(s, c, now = Date.now()) {
+  const orders = s.orders.filter(
+    (o) => o.customer === c.id && !o.cancelled && !o.refunded,
+  )
+  const paid = orders.filter(qualifies).sort((a, b) => a.paid - b.paid)
+  const count = paid.length
+  const total = paid.reduce((sum, o) => sum + o.total, 0)
+  const frequency = new Map()
+  for (const o of paid) frequency.set(o.p, (frequency.get(o.p) || 0) + 1)
   return {
-    o,
-    date,
-    kind,
-    ready:
-      s.globalAutopilot !== false &&
-      kind >= 0 &&
-      !o.sent.includes(kind) &&
-      c.consent &&
-      c.mode === 'Autopilot' &&
-      now >= c.pause &&
-      now - (c.last || 0) >= day &&
-      !!sellingUnit(s.products[o.p], o.unitId)?.stock,
+    segment:
+      count === 0
+        ? 'New lead'
+        : count === 1
+          ? 'First-time buyer'
+          : 'Repeat buyer',
+    inactive:
+      count > 0 && now - paid.at(-1).paid >= (s.inactiveDays ?? 90) * day,
+    count,
+    total,
+    average: count ? Math.round(total / count) : 0,
+    interval:
+      count > 1 ? (paid.at(-1).paid - paid[0].paid) / day / (count - 1) : null,
+    frequent: [...frequency].sort((a, b) => b[1] - a[1]),
+    links: orders.filter(
+      (o) => !o.paid && o.url && (!o.expiresAt || o.expiresAt > now),
+    ),
   }
 }
+
+// Keep the estimate independent of staff changes to the contact date.
+export function schedules(s, c, now = Date.now()) {
+  const groups = new Map()
+  for (const o of s.orders) {
+    if (
+      o.customer !== c.id ||
+      o.cancelled ||
+      o.refunded ||
+      (!o.paid && o.expiresAt <= now)
+    )
+      continue
+    if (!groups.has(o.p)) groups.set(o.p, [])
+    groups.get(o.p).push(o)
+  }
+  return [...groups.values()]
+    .map((list) => {
+      const latest = list.reduce((a, b) => (b.at > a.at ? b : a))
+      const shipped = list
+        .filter((o) => o.paid && o.fulfilled)
+        .sort(
+          (a, b) =>
+            a.fulfilled - b.fulfilled ||
+            a.at - b.at ||
+            list.indexOf(b) - list.indexOf(a),
+        )
+      let estimate = 0
+      for (const item of shipped)
+        estimate = Math.max(estimate, item.fulfilled) + item.days * item.q * day
+      const pending = list.find((o) => o.paid && !o.fulfilled)
+      const o =
+        pending ||
+        (!latest.paid && latest.at >= (shipped.at(-1)?.paid ?? 0)
+          ? latest
+          : shipped.at(-1))
+      const date = o.fulfilled ? estimate : undefined
+      const contact = o.remindAt ?? (date ? date - 7 * day : undefined)
+      const kind =
+        !o.paid && o.url && now - o.at >= day
+          ? 2
+          : date && now >= contact
+            ? 1
+            : date && !o.remindAt && now - o.fulfilled >= 3 * day
+              ? 0
+              : -1
+      const ready = Boolean(
+        s.globalAutopilot !== false &&
+        kind >= 0 &&
+        !o.sent.includes(kind) &&
+        c.consent &&
+        c.mode === 'Autopilot' &&
+        now >= c.pause &&
+        now - (c.last || 0) >= day &&
+        sellingUnit(s.products[o.p], o.unitId)?.stock,
+      )
+      return { o, date, contact, kind, ready }
+    })
+    .sort((a, b) => (a.contact ?? Infinity) - (b.contact ?? Infinity))
+}
+
+export function due(s, c, now = Date.now()) {
+  const rows = schedules(s, c, now)
+  return rows.find((x) => x.date && x.date <= now) ?? rows[0] ?? {}
+}
+
+export function reminderBatch(s, c, now = Date.now()) {
+  const eligible = schedules(s, c, now).filter(
+    (x) => x.ready && s.enabled[x.kind],
+  )
+  const refills = eligible.filter((x) => x.kind === 1)
+  return refills.length ? refills : eligible.slice(0, 1)
+}
+
+export function setReminder(s, c, o, at, source, now = Date.now()) {
+  if (!schedules(s, c, now).some((x) => x.o === o && x.date))
+    throw Error('Schedule has changed')
+  if (
+    at !== null &&
+    (!Number.isSafeInteger(at) ||
+      at <= now ||
+      at > 8640000000000000 ||
+      !['Staff', 'Customer request'].includes(source))
+  )
+    throw Error('Choose a future reminder time')
+  if (at === null) {
+    if (o.previousAttempt && !o.sent.includes(1)) o.sent.push(1)
+    delete o.previousAttempt
+    delete o.remindAt
+    delete o.remindSource
+  } else {
+    if (o.sent.includes(1)) o.previousAttempt = true
+    o.remindAt = at
+    o.remindSource = source
+    o.sent = o.sent.filter((k) => k !== 1)
+  }
+}
+
 export function reminder(s, o, k) {
   const name = orderName(o)
   return (
@@ -287,7 +385,7 @@ export async function reply(s, c, text) {
     c.lastProduct == null &&
     new Set(
       (s.orders || [])
-        .filter((o) => o.paid && o.customer === c.id)
+        .filter((o) => qualifies(o) && o.customer === c.id)
         .map((o) => o.p),
     ).size > 1
   )
@@ -304,7 +402,9 @@ export async function reply(s, c, text) {
         ' Which product would you prefer?',
     }
   const index = s.products.indexOf(matches[0])
-  const previous = due(s, c).o
+  const previous = s.orders.find(
+    (o) => o.customer === c.id && !o.cancelled && !o.refunded,
+  )
   const p =
     index >= 0
       ? index

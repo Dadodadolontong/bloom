@@ -77,7 +77,15 @@ Visit http://127.0.0.1:4317 using the numeric address. Stop with Ctrl+C. The run
 4. Open the link in the thread, simulate payment, then open Orders and mark the paid order fulfilled. The next estimated reorder follows the catalog interval times the quantity.
 5. Take over in Inbox. Simulate another message and verify there is no automatic response. Return to Copilot for drafts or Autopilot for automatic replies. STOP disables outreach and LATER pauses it for seven days.
 
-The dashboard shows all-time buyers with at least two paid orders divided by all buyers. The period selector affects revenue and order counts. Bar labels mark the end of each interval. The pilot tracks the latest order per customer and one product per checkout.
+The dashboard shows all-time buyers with at least two paid orders divided by all buyers. The period selector affects revenue and order counts. Bar labels mark the end of each interval. Each checkout contains one product. Replenishment is tracked separately for every product.
+
+### Customer profiles and replenishment
+
+In Customers, select a buyer type, due status or Inactive. Inactivity starts 90 days after the last qualifying purchase by default. Administrators can change this threshold. Open the buyer type beside a name or use Customer profile in Inbox. Spending, frequency and average intervals use paid orders excluding cancellations and recorded full refunds. Administrators can record an already completed refund in Orders. This does not move money or change stock.
+
+Each fulfillment adds the purchased unit's interval times quantity to the later of fulfillment or prior estimated depletion. A replacement checkout pauses that product's refill prompts. Staff can record a requested local reminder time on a fulfilled product without changing depletion. An override replaces the usual seven-day lead time and suppresses the post-purchase check for that cycle. Eligible simultaneous refills share one message. Consent and takeover rules still apply. Consent history starts with changes recorded after this upgrade.
+
+Run the scheduling regressions with `node --test tests/replenishment.test.mjs` and the profile workflow with `npm run browser`.
 
 ## Development checks
 

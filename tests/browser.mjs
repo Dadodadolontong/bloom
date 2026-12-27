@@ -322,6 +322,36 @@ try {
       .count(),
     0,
   )
+  await click('Products')
+  const book = page.locator('.library').last()
+  await book.locator(':scope > summary').click()
+  const printable = await browser.newPage()
+  await printable.setContent('<p>Example product facts Rp20.000</p>')
+  const pdf = await printable.pdf()
+  await printable.close()
+  await book
+    .locator('[name=pdf]')
+    .setInputFiles({
+      name: 'Example.pdf',
+      mimeType: 'application/pdf',
+      buffer: pdf,
+    })
+  await book.getByText('Import for review').click()
+  await book.getByText('Read source').waitFor({ timeout: 10000 })
+  await book.getByText('Read source').click()
+  await page.locator('dialog summary').first().click()
+  await page
+    .locator('dialog')
+    .getByText(/Example product facts/)
+    .waitFor()
+  await click('Close')
+  await book.getByText('Add knowledge entry').click()
+  await book.locator('[name=value]').fill('Synthetic description')
+  await book.getByText('Save knowledge draft').click()
+  await book
+    .locator('summary')
+    .filter({ hasText: 'Synthetic description' })
+    .waitFor()
   console.log('Browser checks passed')
 } finally {
   await browser?.close()

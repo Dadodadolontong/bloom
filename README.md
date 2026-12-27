@@ -152,3 +152,7 @@ Run `node --test tests/responses.test.mjs tests/integration.test.mjs` for timer,
 Expand Product AI rules on a saved product card to edit its additional escalation phrases, required review, media limits and sales playbooks. Product scope follows the stored product ID across renames. Blank delivery settings inherit the shared settings. The lowest media cap and longest cooldown and delay apply. AI Agent contains common guardrails and global or category playbooks. Test and publish the combined draft there. Restoring a policy revision restores its product rules too.
 
 Run `node --test tests/policy.test.mjs` and `node tests/browser.mjs` to verify scope isolation.
+
+## Product knowledge
+
+Install dependencies with npm ci before starting Compose. The browser uses the bundled PDF.js worker to extract searchable PDFs locally. Products → Product knowledge stores extracted pages and source history in SQLite. Importing does not send files to AI or modify prices. Text extraction does not perform OCR. Compare detected amounts with the correct selling unit. Check certificates and claims before marking any entry approved. Pending and blocked content, internal notes and shipping metadata stay out of generated replies. Approved draft entries can be tested before publishing the policy. An approved product-wide Description supersedes the previous description for model answers. Run `node --test tests/knowledge.test.mjs` for source and approval tests.

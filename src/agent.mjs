@@ -1,3 +1,4 @@
+import { approvedText } from './knowledge.mjs'
 import {
   createCipheriv,
   createDecipheriv,
@@ -180,7 +181,7 @@ export function context(s, c, text) {
         revision,
       }),
     ),
-    approved: s.products.map((p) => p.info),
+    approved: s.products.map((p) => approvedText(s, p)),
     purchases: s.orders
       .filter((o) => o.customer === c.id && o.paid && !o.cancelled)
       .sort((a, b) => b.paid - a.paid)
@@ -760,7 +761,7 @@ async function guidedReply(s, c, text, env, keys, request) {
     priceConcern: budget,
     message,
     history: history.slice(-3),
-    approved: product.info,
+    approved: approvedText(s, product),
     restrictions: product.restrictions,
   }
   const caption = await generate(

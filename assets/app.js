@@ -756,6 +756,7 @@ function productCard(product, index) {
     '</div></div>' +
     table(['Selling unit', 'Price', 'Stock', 'Reorder cycle'], rows) +
     '</div>' +
+    libraryPanel(product) +
     itemPolicy(product) +
     '</article>'
   )
@@ -1036,6 +1037,7 @@ document.onclick = (e) => {
       location.reload()
       return
     }
+    if (a === 'source') return readSource(v)
     if (a === 'staffEditor') return staffEditor(v)
     if (a === 'alerts') {
       if ('Notification' in window) await Notification.requestPermission()
@@ -1195,6 +1197,11 @@ document.onsubmit = (e) => {
     const b = a.startsWith('product')
       ? readProduct(form)
       : Object.fromEntries(new FormData(form))
+    if (a === 'importPages') {
+      b.title = b.pdf.name
+      b.pages = await extractPdf(b.pdf)
+      delete b.pdf
+    }
     if (a === 'checkout') {
       if (!b.selection) throw Error('Choose an available unit')
       ;[b.p, b.unitId] = b.selection.split(':')
@@ -1270,9 +1277,19 @@ document.onsubmit = (e) => {
         return
       }
     }
+    const book = form.closest('.library')?.dataset.book
     const item = form.closest('.item-policy')?.dataset.item
     dialog.close()
     await refresh()
+    if (book) {
+      const el = [...document.querySelectorAll('.library')].find(
+        (x) => x.dataset.book === book,
+      )
+      if (el) {
+        el.open = true
+        el.scrollIntoView({ block: 'nearest' })
+      }
+    }
     if (item) {
       const panel = Array.from(document.querySelectorAll('.item-policy')).find(
         (el) => el.dataset.item === item,
@@ -1850,4 +1867,179 @@ function performancePage() {
     ) +
     '</article>'
   )
+}
+
+function hiddenField(k, v) {
+  return '<input type="hidden" name="' + k + '" value="' + h(v) + '">'
+}
+function choices(k, values, selected) {
+  return (
+    '<select name="' +
+    k +
+    '">' +
+    values
+      .map((x) => {
+        const [v, label] = Array.isArray(x) ? x : [x, x]
+        return (
+          '<option value="' +
+          h(v) +
+          '" ' +
+          (v === selected ? 'selected' : '') +
+          '>' +
+          h(label) +
+          '</option>'
+        )
+      })
+      .join('') +
+    '</select>'
+  )
+}
+function libraryPanel(p) {
+  if (!s.factTypes) return ''
+  const docs = (s.documents || []).filter((x) => x.productId === p.id)
+  const facts = (s.policyDraft.facts || []).filter((x) => x.productId === p.id)
+  return (
+    '<details class="library" data-book="' +
+    h(p.id) +
+    '"><summary>Product knowledge · ' +
+    docs.length +
+    ' PDFs · ' +
+    facts.filter((x) => x.status === 'pending').length +
+    ' pending</summary><p>PDF hanya menjadi sumber tinjauan. Pilih halaman, periksa faktanya, lalu setujui sebelum menerbitkan draf di AI Agent. Harga dan stok tetap dari katalog.</p><form data-action="importPages">' +
+    hiddenField('productId', p.id) +
+    '<label>Searchable PDF<input required type="file" accept="application/pdf" name="pdf"></label><button>Import for review</button></form>' +
+    docs
+      .map(
+        (d) =>
+          '<div class="source-row"><b>' +
+          h(d.title) +
+          '</b> · ' +
+          d.count +
+          ' pages ' +
+          btn('Read source', 'source:' + d.id, 'link') +
+          '<p>' +
+          d.prices
+            .map((v) =>
+              pill(
+                v,
+                p.units.some((u) => u.price === Number(v.replace(/\D/g, '')))
+                  ? 'green'
+                  : '',
+              ),
+            )
+            .join(' ') +
+          '</p></div>',
+      )
+      .join('') +
+    (docs.length
+      ? '<p>Hijau berarti nominal juga ada di katalog. Periksa kecocokan kemasan secara manual.</p>' +
+        [...facts, {}].map((f) => factForm(p, docs, f)).join('')
+      : '') +
+    '</details>'
+  )
+}
+function factForm(p, docs, f) {
+  return (
+    '<details><summary>' +
+    (f.id
+      ? pill(f.status) + ' ' + h(f.type) + ' · ' + h(f.value.slice(0, 70))
+      : 'Add knowledge entry') +
+    '</summary><form data-action="knowledgeFact">' +
+    hiddenField('productId', p.id) +
+    hiddenField('factId', f.id) +
+    hiddenField('revision', f.revision) +
+    '<label>Source' +
+    choices(
+      'doc',
+      docs.map((x) => [x.id, x.title]),
+      f.doc,
+    ) +
+    '</label><label>Page<input type="number" required min="1" name="page" value="' +
+    (f.page || 1) +
+    '"></label><label>Type' +
+    choices('type', s.factTypes, f.type) +
+    '</label><label>Selling unit' +
+    choices(
+      'unit',
+      [['', 'All units'], ...p.units.map((u) => [u.id, u.label])],
+      f.unit,
+    ) +
+    '</label><label>Reviewed text · shipping weight in grams<textarea name="value" required rows="4" maxlength="3000">' +
+    h(f.value) +
+    '</textarea></label><label>Review status' +
+    choices('status', ['pending', 'approved', 'blocked'], f.status) +
+    '</label><small>' +
+    h(f.by) +
+    ' ' +
+    (f.revision ? 'v' + f.revision : '') +
+    '</small><button>Save knowledge draft</button></form></details>'
+  )
+}
+async function extractPdf(file) {
+  if (!file?.size || file.size > 15000000)
+    throw Error('Choose a PDF under 15 MB')
+  const pdf = await import('/pdf.mjs')
+  pdf.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs'
+  const task = pdf.getDocument({
+    data: new Uint8Array(await file.arrayBuffer()),
+    isEvalSupported: false,
+  })
+  try {
+    const doc = await task.promise
+    if (doc.numPages > 100) throw Error('Maximum 100 pages')
+    const pages = []
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i)
+      const content = await page.getTextContent()
+      pages.push(
+        content.items
+          .map((x) => (x.str || '') + (x.hasEOL ? '\n' : ' '))
+          .join('')
+          .trim(),
+      )
+    }
+    return pages
+  } finally {
+    await task.destroy()
+  }
+}
+async function readSource(doc) {
+  const data = await action({ action: 'documentPage', doc })
+  dialog.innerHTML =
+    '<h2>' +
+    h(s.documents.find((x) => x.id === doc).title) +
+    '</h2>' +
+    btn('Close', 'close') +
+    '<div class="source-text">' +
+    data.pages
+      .map(
+        (p, i) =>
+          '<details><summary>Page ' +
+          (i + 1) +
+          '</summary><p>' +
+          h(p) +
+          '</p></details>',
+      )
+      .join('') +
+    '<h3>Revision history</h3>' +
+    data.history
+      .map(
+        (x) =>
+          '<p>' +
+          h(
+            x.type +
+              ' · ' +
+              x.status +
+              ' · ' +
+              x.by +
+              ' · ' +
+              new Date(x.at).toLocaleString(),
+          ) +
+          '<br>' +
+          h(x.value) +
+          '</p>',
+      )
+      .join('') +
+    '</div>'
+  dialog.showModal()
 }

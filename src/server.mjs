@@ -1,3 +1,4 @@
+import { factTypes, importPages, updateFact } from './knowledge.mjs'
 import { teamStore } from './team.mjs'
 import { receive, escalate, complete, queueFor } from './responses.mjs'
 import {
@@ -439,6 +440,18 @@ async function action(b, user) {
   const c = s.customers.find((x) => x.id === b.id),
     o = s.orders.find((x) => x.id === b.order)
   switch (b.action) {
+    case 'importPages':
+      return importPages(s, b)
+    case 'knowledgeFact':
+      return updateFact(s, b, user)
+    case 'documentPage': {
+      const doc = s.documents?.find((d) => d.id === b.doc)
+      if (!doc) throw Error('Missing source')
+      return {
+        pages: doc.pages,
+        history: s.factHistory?.filter((f) => f.doc === b.doc) || [],
+      }
+    }
     case 'staffAccount':
       team.saveUser(b)
       return
@@ -655,6 +668,17 @@ createServer(async (req, res) => {
       ?.split(/;\s*/)
       .find((x) => x.startsWith('crm='))
       ?.slice(4)
+    if (
+      req.method === 'GET' &&
+      ['/pdf.mjs', '/pdf.worker.mjs'].includes(path)
+    ) {
+      if (team.current(token)?.role !== 'admin') return out({}, 403)
+      return out(
+        readFileSync('node_modules/pdfjs-dist/build' + path),
+        200,
+        'text/javascript',
+      )
+    }
     if (req.method === 'GET' && /^\/images\/[a-f0-9-]{36}$/.test(path)) {
       if (!team.current(token)) return out({}, 401)
       const image = db
@@ -824,6 +848,23 @@ createServer(async (req, res) => {
                     copilot: s.agent.copilot,
                   },
                 }),
+            documents:
+              user.role === 'admin'
+                ? s.documents?.map(({ id, productId, title, pages, at }) => ({
+                    id,
+                    productId,
+                    title,
+                    count: pages.length,
+                    at,
+                    prices: [
+                      ...new Set(
+                        pages.join(' ').match(/\bRp\.?\s*[0-9][0-9.]*/gi) || [],
+                      ),
+                    ].slice(0, 30),
+                  }))
+                : undefined,
+            factHistory: undefined,
+            factTypes,
             user,
             team: user.role === 'admin' ? team.list() : undefined,
             canLoadSample:

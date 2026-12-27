@@ -66,6 +66,7 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./assets:/app/assets:ro
+      - ./node_modules/pdfjs-dist/build:/app/node_modules/pdfjs-dist/build:ro
       - live:/data
     environment:
       LIVE: "1"

@@ -21,5 +21,8 @@
     "globals": "^17.15.1",
     "playwright": "^1.66.1",
     "prettier": "^3.10.3"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^5.7.284"
   }
 }

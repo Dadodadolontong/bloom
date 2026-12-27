@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { resolveCatalog, priced } from './core.mjs'
 export const defaults = {
   instructions: {
@@ -217,6 +218,47 @@ export function publish(s, version) {
     ? s.versions.find((v) => v.version === Number(version))?.policy
     : s.policyDraft
   if (!next) throw Error('Unknown revision')
+  validatePolicy(s, next)
+  s.policy = structuredClone(next)
+  s.policyDraft = structuredClone(next)
+  snapshot(s)
+}
+
+export function publishProductRules(s, id) {
+  if (!id || !s.products.some((p) => p.id === id))
+    throw Error('Product not found')
+  const next = structuredClone(s.policy)
+  const draft = s.policyDraft
+  const guards = { ...next.productGuards }
+  if (draft.productGuards?.[id])
+    guards[id] = structuredClone(draft.productGuards[id])
+  else delete guards[id]
+  if (Object.keys(guards).length) next.productGuards = guards
+  else delete next.productGuards
+
+  for (const key of ['rules', 'escalations']) {
+    const live = next[key] || []
+    const saved = draft[key] || []
+    const local = (r) => r.scope === id
+    const own = saved.filter(local)
+    if (isDeepStrictEqual(live.filter(local), own)) continue
+    // Keep other scopes in live order, including rules deleted only in the draft.
+    const others = live.filter((r) => !local(r))
+    const merged = []
+    let i = 0
+    for (const rule of saved) {
+      if (local(rule)) merged.push(structuredClone(rule))
+      else if (others[i]?.id === rule.id) merged.push(others[i++])
+    }
+    next[key] = merged.concat(others.slice(i))
+  }
+  validatePolicy(s, next)
+  // The settings screen compares serialized policies, including key order.
+  s.policy = isDeepStrictEqual(next, draft) ? structuredClone(draft) : next
+  snapshot(s)
+}
+
+function validatePolicy(s, next) {
   const targets = new Set([
     ...(next.brands || []).map((b) => 'brand/' + b.id),
     'global',
@@ -230,9 +272,6 @@ export function publish(s, version) {
     throw Error('Missing product for guardrails')
   if (next.rules.some((r) => !targets.has(r.scope)))
     throw Error('A playbook refers to a missing product or category')
-  s.policy = structuredClone(next)
-  s.policyDraft = structuredClone(next)
-  snapshot(s)
 }
 
 export function seedIndonesianDraft(s) {

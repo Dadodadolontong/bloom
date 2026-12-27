@@ -37,6 +37,7 @@ import {
   seedIndonesianDraft,
   snapshot,
   publish,
+  publishProductRules,
   defaults,
   fields,
   guards,
@@ -700,6 +701,7 @@ function audit(user, b, status) {
       'restoreBrief',
       'publishBrief',
       'publish',
+      'publishProductRules',
       'product',
       'run',
     ].includes(b.action)
@@ -1039,6 +1041,10 @@ async function action(b, user) {
       return
     case 'instructions':
       s.policyDraft.instructions = fields(defaults.instructions, b)
+      return
+    case 'publishProductRules':
+      publishProductRules(s, b.productId)
+      pending.clear()
       return
     case 'publish':
       publish(s, b.version)

@@ -2218,6 +2218,13 @@ document.onsubmit = (e) => {
       if (a === 'play')
         document.querySelector('#answer').textContent = 'Preparing preview…'
       if (
+        a === 'publishProductRules' &&
+        !confirm(
+          'Publish saved rules for this product only? Unsaved edits will be lost.',
+        )
+      )
+        return
+      if (
         a === 'publish' &&
         b.version &&
         !confirm(
@@ -2293,9 +2300,10 @@ document.onsubmit = (e) => {
       )
       if (panel) {
         panel.open = true
-        panel.querySelectorAll(':scope > details')[
-          a === 'escalation' ? 2 : a === 'rule' ? 1 : 0
-        ].open = true
+        if (a !== 'publishProductRules')
+          panel.querySelectorAll(':scope > details')[
+            a === 'escalation' ? 2 : a === 'rule' ? 1 : 0
+          ].open = true
         panel.scrollIntoView({ block: 'nearest' })
       }
     }
@@ -2450,7 +2458,7 @@ function itemPolicy(p) {
   const local = (policy) => [
     policy.productGuards?.[p.id],
     policy.rules.filter((r) => r.scope === p.id),
-    policy.escalations?.filter((r) => r.scope === p.id),
+    (policy.escalations || []).filter((r) => r.scope === p.id),
   ]
   const [g, rules] = local(draft)
   const changed =
@@ -2467,10 +2475,15 @@ function itemPolicy(p) {
     (changed ? pill('Unpublished changes', 'purple') : '') +
     '</summary><p>Aturan ini hanya berlaku untuk <b>' +
     h(p.name) +
-    '</b>. Aturan umum tetap berlaku. Simpan setiap bagian, lalu uji dan terbitkan seluruh draf di AI Agent.</p>' +
+    '</b>. Aturan umum tetap berlaku. Simpan setiap bagian sebelum menerbitkan aturan khusus produk ini. Draf lain tetap tersimpan.</p>' +
     guardPanel(g || { review: 'no' }, p) +
     playbooks(rules, p) +
     escalationEditor(p.id) +
+    '<form data-action="publishProductRules"><input type="hidden" name="productId" value="' +
+    h(p.id) +
+    '"><button class="primary"' +
+    (changed ? '' : ' disabled') +
+    '>Publish product rules</button></form>' +
     btn('Review draft in AI Agent', 'nav:AI Agent', 'link') +
     '</details>'
   )

@@ -23,7 +23,7 @@ try {
     console.log(d.message())
     if (
       d.type() === 'confirm' &&
-      /^(Replace the published|Start the reminder experiment|Permanently stop enrollment)/.test(
+      /^(Publish saved rules|Replace the published|Start the reminder experiment|Permanently stop enrollment)/.test(
         d.message(),
       )
     )
@@ -344,6 +344,11 @@ try {
       .inputValue(),
     '',
   )
+  await local.getByText('Publish product rules').click()
+  await local
+    .locator('[data-action=publishProductRules] button:disabled')
+    .waitFor()
+  assert.equal(await local.getByText('Unpublished changes').count(), 0)
   await click('AI Agent')
   await page.getByText('Sales playbooks (6)', { exact: true }).waitFor()
   assert.equal(

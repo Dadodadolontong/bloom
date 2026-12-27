@@ -207,7 +207,7 @@ Run `node --test tests/responses.test.mjs tests/integration.test.mjs` for timer,
 
 ### Product AI rules
 
-Expand Product AI rules on a saved product card to edit its additional escalation phrases, required review, media limits and sales playbooks. Product scope follows the stored product ID across renames. Blank delivery settings inherit the shared settings. The lowest media cap and longest cooldown and delay apply. AI Agent contains common guardrails and global or category playbooks. Test and publish the combined draft there. Restoring a policy revision restores its product rules too.
+Expand Product AI rules on a saved product card to edit its additional escalation phrases, required review, media limits and sales playbooks. Product scope follows the stored product ID across renames. Blank delivery settings inherit the shared settings. The lowest media cap and longest cooldown and delay apply. AI Agent contains common guardrails and global or category playbooks. Save each section and choose **Publish product rules** on the product card to publish only its guardrails, playbooks and escalation rules. Other drafts, including product facts, stay untouched. AI Agent → Publish saved draft still publishes the combined draft. Run `node --test tests/policy.test.mjs` to check isolation. Restoring a policy revision restores its product rules too.
 
 Run `node --test tests/policy.test.mjs` and `node tests/browser.mjs` to verify scope isolation.
 

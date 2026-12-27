@@ -1,4 +1,6 @@
 import {
+  snapshot,
+  publish,
   defaults,
   fields,
   guards,
@@ -17,6 +19,7 @@ import {
   keyStore,
   options,
   draft,
+  packLookup,
   selectScript,
   alternatives,
 } from './agent.mjs'
@@ -62,6 +65,7 @@ s.policyDraft ??= structuredClone(s.policy)
 for (const p of [s.policy, s.policyDraft]) p.rules ??= []
 for (const p of [s.policy, s.policyDraft])
   p.guards ??= structuredClone(defaults.guards)
+if (!s.versions?.length) snapshot(s)
 s.agent ??= {
   provider: 'local',
   model: '',
@@ -325,8 +329,15 @@ async function incoming(c, text) {
       ? await checkout(c, result.p, result.q, result.unitId)
       : result.text,
     'agent',
-    result.cart
-      ? sellingUnit(s.products[result.cart.p], result.cart.unitId)?.image
+    result.cart && !d.textOnly
+      ? mediaPlan(
+          {
+            image: sellingUnit(s.products[result.cart.p], result.cart.unitId)
+              ?.image,
+          },
+          c,
+          s.policy.guards,
+        )[0].image
       : undefined,
   )
 }
@@ -407,7 +418,7 @@ async function action(b) {
       s.policyDraft.instructions = fields(defaults.instructions, b)
       return
     case 'publish':
-      s.policy = structuredClone(s.policyDraft)
+      publish(s, b.version)
       pending.clear()
       return
     case 'agent':
@@ -424,13 +435,24 @@ async function action(b) {
         pending.clear()
       }
       break
+    case 'compare': {
+      const lines = b.scenario.trim().split(/\n+/)
+      if (lines.length > 20 || !lines[0] || b.scenario.length > 4000)
+        throw Error('Use up to 20 turns and 4000 characters')
+      return {
+        published: await replay(s, lines),
+        draft: await replay({ ...s, policy: s.policyDraft }, lines),
+      }
+    }
     case 'play': {
-      const check = await evaluate(s, c || { chat: [] }, b.text)
+      const state = b.revision === 'draft' ? { ...s, policy: s.policyDraft } : s
+      const client = c || { id: 'sample', chat: [] }
+      const d = decision(state, client, b.text)
+      const check = await evaluate(state, client, b.text)
       if (check.sensitive || check.fixed)
         return { ...check, source: check.reason || 'Safety review' }
       if (s.agent.autopilot && b.preview === 'auto') {
-        const client = c || { id: 'sample', chat: [] }
-        const rules = await reply(s, client, b.text)
+        const rules = check
         if (
           rules.sensitive ||
           rules.unavailable ||
@@ -442,21 +464,27 @@ async function action(b) {
             /\b(reorder|pesan|beli|buy|order|checkout)\b/i.test(b.text))
         )
           return { ...rules, source: 'Sales rules' }
-        return {
-          ...applyRules(
-            await selectScript(
-              { ...s, decision: decision(s, client, b.text) },
-              client,
-              b.text,
-              e,
-              keys,
-            ),
-            decision(s, client, b.text),
+        const answer = applyRules(
+          await selectScript(
+            { ...state, decision: d },
+            client,
+            b.text,
+            e,
+            keys,
           ),
+          d,
+        )
+        if (answer.human)
+          return { ...answer, source: answer.reason || 'Review' }
+        const messages = mediaPlan(answer, client, state.policy.guards)
+        return {
+          ...answer,
+          messages: answer.messages ? messages : undefined,
+          image: messages[0].image,
           source: s.agent.model,
         }
       }
-      return await draft(s, c || { id: 'sample', chat: [] }, b.text, e, keys)
+      return await draft({ ...state, decision: d }, client, b.text, e, keys)
     }
     case 'suggest': {
       const text = c.chat.findLast((m) => m.role === 'customer')?.text
@@ -464,7 +492,13 @@ async function action(b) {
       const check = await evaluate(s, c, text)
       if (check.sensitive || check.fixed)
         throw Error(check.reason || 'Human review required')
-      return await draft(s, c, text, e, keys)
+      return await draft(
+        { ...s, decision: decision(s, c, text) },
+        c,
+        text,
+        e,
+        keys,
+      )
     }
     case 'checkout':
       await send(c, await checkout(c, b.p, b.q, b.unitId), 'staff')
@@ -669,6 +703,7 @@ createServer(async (req, res) => {
         if (path === '/state')
           return out({
             ...s,
+            versions: s.versions.map(({ version, at }) => ({ version, at })),
             products: b.unitPricing
               ? s.products
               : s.products.map(legacyProduct),
@@ -687,3 +722,64 @@ createServer(async (req, res) => {
     out({ error: err.message }, 400)
   }
 }).listen(port, e.BIND_ADDRESS || '127.0.0.1', () => console.log(origin))
+
+async function replay(state, lines) {
+  const c = { id: 'synthetic', chat: [] },
+    out = []
+  state = { ...state, orders: [] }
+  for (const text of lines) {
+    const d = decision(state, c, text),
+      r = await evaluate(state, c, text),
+      match = resolveCatalog(state, c, text)
+    const product = match.product
+    const protectedTurn =
+      r.sensitive ||
+      r.fixed ||
+      r.stop ||
+      r.pause ||
+      r.cart ||
+      r.checkout ||
+      r.unavailable
+    const lookup = !protectedTurn && packLookup(state, c, text)
+    const answer = applyRules(lookup || r, d)
+    const model = !protectedTurn && !lookup
+    const sends =
+      model || answer.human ? [] : mediaPlan(answer, c, state.policy.guards)
+    out.push({
+      turn: text,
+      intent: d.intent || 'Default',
+      source: product
+        ? product.name +
+          ' · knowledge v' +
+          product.revision +
+          ' · ' +
+          product.id
+        : 'Catalog',
+      guidance: d.instructions,
+      action: model
+        ? 'Needs model preview'
+        : answer.human
+          ? 'Review'
+          : r.checkout
+            ? 'Confirmed checkout'
+            : r.cart
+              ? 'Confirm cart'
+              : 'Reply',
+      reason: answer.reason,
+      units: match.selected.map((u) => u.label + ' · ' + u.id),
+      sends: sends.map((m) => ({
+        text: m.text,
+        photo: m.image,
+        blocked: m.blocked,
+      })),
+    })
+    if (answer.human) break
+    if (product) c.lastProduct = state.products.indexOf(product)
+    if (r.cart) c.cart = r.cart
+    c.chat.push(
+      { role: 'customer', text },
+      ...sends.map((m) => ({ ...m, role: 'agent', at: Date.now() })),
+    )
+  }
+  return out
+}

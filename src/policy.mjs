@@ -159,3 +159,27 @@ export function applyRules(a, d) {
   }
   return a
 }
+
+export function snapshot(s) {
+  s.versions ??= []
+  s.versions.push({
+    version: s.versions.length + 1,
+    at: Date.now(),
+    policy: structuredClone(s.policy),
+  })
+}
+export function publish(s, version) {
+  const next = version
+    ? s.versions.find((v) => v.version === Number(version))?.policy
+    : s.policyDraft
+  if (!next) throw Error('Unknown revision')
+  const targets = new Set([
+    'global',
+    ...s.products.flatMap((p) => [p.id, 'category/' + p.category]),
+  ])
+  if (next.rules.some((r) => !targets.has(r.scope)))
+    throw Error('A playbook refers to a missing product or category')
+  s.policy = structuredClone(next)
+  s.policyDraft = structuredClone(next)
+  snapshot(s)
+}

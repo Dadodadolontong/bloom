@@ -470,7 +470,7 @@ function agentScreen() {
     '</textarea></label><button class="primary">Save settings</button></form></article>' +
     '<article><div class="row"><h2>Playground</h2>' +
     pill(a.provider, 'purple') +
-    '</div><p>Uses saved settings. Nothing is sent to WhatsApp.</p><form data-action="play"><label>Context<select name="id"><option value="">No customer history</option>' +
+    '</div><p>Nothing is sent to WhatsApp.</p><form data-action="play"><label>Instructions<select name="revision"><option value="live">Published</option><option value="draft">Saved draft</option></select></label><label>Context<select name="id"><option value="">No customer history</option>' +
     s.customers
       .map((c) => '<option value="' + c.id + '">' + h(c.name) + '</option>')
       .join('') +
@@ -1163,11 +1163,22 @@ document.onsubmit = (e) => {
         if (k in b) b[k] = Number(b[k])
       if (a === 'play')
         document.querySelector('#answer').textContent = 'Preparing preview…'
+      if (
+        a === 'publish' &&
+        b.version &&
+        !confirm(
+          'Replace the published settings and saved draft with revision ' +
+            b.version +
+            '?',
+        )
+      )
+        return
       const r = await action({ ...b, action: a }).catch((err) => {
         if (a === 'play')
           document.querySelector('#answer').textContent = 'Preview unavailable'
         throw err
       })
+      if (a === 'compare') return showComparison(r)
       if (a === 'play') {
         if (r.prompt) {
           document.querySelector('#answer').textContent = 'Manual review'
@@ -1246,7 +1257,89 @@ function policyPanel() {
   )
 }
 function publication() {
-  return '<form data-action="publish"><button>Publish saved draft</button></form>'
+  const versions = s.versions || []
+  return (
+    '<details><summary>Playground · compare policies</summary><p>Enter one synthetic customer turn per line. This compares routing and catalog replies offline. Use Preview reply below for model wording. Review ends a scenario.</p><form data-action="compare"><textarea name="scenario" required rows="5">' +
+    h(
+      [
+        'Ada produk apa saja?',
+        s.products[0]?.name || 'Harga?',
+        'Harga?',
+        'Bisa untuk ibu hamil?',
+      ].join('\n'),
+    ) +
+    '</textarea><button>Compare decisions</button></form><div id="comparison" aria-live="polite"></div></details><details><summary>Version history · v' +
+    versions.length +
+    '</summary><p>Rollback publishes a new revision and replaces the saved draft. Catalog and provider settings stay unchanged.</p>' +
+    versions
+      .slice(0, -1)
+      .reverse()
+      .map(
+        (v) =>
+          '<form data-action="publish"><input type="hidden" name="version" value="' +
+          v.version +
+          '"><button>Restore v' +
+          v.version +
+          '</button> ' +
+          h(new Date(v.at).toLocaleString()) +
+          '</form>',
+      )
+      .join('') +
+    '</details><form data-action="publish"><button class="primary">Publish saved draft</button> ' +
+    (JSON.stringify(s.policy) === JSON.stringify(s.policyDraft)
+      ? 'Up to date'
+      : 'Unpublished changes') +
+    '</form>'
+  )
+}
+function showComparison(r) {
+  const card = (a) =>
+    !a
+      ? 'Previous handoff'
+      : '<strong>' +
+        h(a.action) +
+        ' · ' +
+        h(a.intent) +
+        '</strong><p>' +
+        h(a.source) +
+        '</p>' +
+        h(a.reason || '') +
+        h(a.guidance.join(' · ')) +
+        '<small>' +
+        h(a.units.join(' / ')) +
+        '</small>' +
+        a.sends
+          .map(
+            (m) =>
+              '<p>' +
+              (m.photo
+                ? '<img width="64" alt="Selected unit" src="/images/' +
+                  encodeURIComponent(m.photo) +
+                  '">'
+                : '') +
+              h(m.text || '') +
+              ' ' +
+              h(m.blocked || '') +
+              '</p>',
+          )
+          .join('')
+  document.querySelector('#comparison').innerHTML = Array.from(
+    { length: Math.max(r.published.length, r.draft.length) },
+    (_, i) => {
+      const a = r.published[i],
+        b = r.draft[i]
+      return (
+        '<h3>' +
+        h((a || b).turn) +
+        (JSON.stringify(a) === JSON.stringify(b) ? '' : ' · Changed') +
+        '</h3><div class="compare"><div><h4>Published</h4>' +
+        card(a) +
+        '</div><div><h4>Saved draft</h4>' +
+        card(b) +
+        '</div></div>'
+      )
+    },
+  ).join('')
 }
 
 function guardPanel(g) {

@@ -116,3 +116,11 @@ A payment provider adapter must accept POST JSON with id, total, currency (IDR),
 Model drafts can be inaccurate and keyword escalation is incomplete. Review catalog claims and supervise conversations in Copilot first. Only the CRM's takeover button pauses the agent. Sending from a separate phone does not switch modes.
 
 Before production, add individual staff accounts, access controls, backup and restore procedures, provider-specific consent and template enforcement, reconciliation for uncertain sends, and tests against controlled staging accounts. The app serializes requests and stores one SQLite state document for small pilots. The product plan in PLAN.md includes future work.
+
+## Sales agent configuration
+
+Under AI Agent, save each section before switching sections. Playbooks match literal phrases across global, category and product scopes. A matching restriction or human review takes priority. Product claims and restrictions are model context. Put mandatory escalation phrases in Guardrails. Identity, tone guidance and examples affect generated language. Catalog prices and exact-match replies use deterministic templates. Store prices are IDR.
+
+Use Playground with synthetic lines to compare the published and draft rules offline. It simulates catalog decisions with empty purchase history and stops on handoff. Use Preview reply to check a single model response with the selected instructions. Provider calls may incur charges. Publishing snapshots the saved policy. Restoring a revision creates another revision and replaces the draft. Product edits, provider settings and Autopilot switches apply separately.
+
+Run policy regression tests with `node --test tests/policy.test.mjs` and browser checks with `node tests/browser.mjs`.

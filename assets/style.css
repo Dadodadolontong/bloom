@@ -833,3 +833,25 @@ article details {
 article details textarea {
   min-height: 85px;
 }
+
+.compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+}
+.compare > div {
+  padding: 14px;
+  background: #f7f7fc;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.compare small,
+.compare img {
+  display: block;
+  margin: 8px 0;
+}
+.compare h4 {
+  margin: 0 0 10px;
+  color: #6447ca;
+}

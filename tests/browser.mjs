@@ -20,6 +20,11 @@ try {
   const page = await browser.newPage({ viewport: { width: 1380, height: 900 } })
   page.on('dialog', async (d) => {
     console.log(d.message())
+    if (
+      d.type() === 'confirm' &&
+      d.message().startsWith('Replace the published')
+    )
+      return d.accept()
     await d.dismiss()
   })
   page.setDefaultTimeout(4000)
@@ -167,6 +172,27 @@ try {
   await master.click()
   await page.locator('[role=switch][aria-checked=true]').waitFor()
   await click('AI Agent')
+  await page.getByText('Guardrails and escalation', { exact: true }).click()
+  await page.locator('[name=topics]').fill('synthetic topic')
+  await click('Save guardrails draft')
+  await page.getByText('Unpublished changes', { exact: false }).last().waitFor()
+  await page.getByText('Playground · compare policies', { exact: true }).click()
+  await page.locator('[name=scenario]').fill('Vitamin C\nsynthetic topic')
+  await click('Compare decisions')
+  await page
+    .locator('#comparison')
+    .getByText(/Changed/)
+    .first()
+    .waitFor()
+  assert.match(
+    await page.locator('#comparison').innerText(),
+    /Restricted topic/,
+  )
+  await click('Publish saved draft')
+  await page.getByText('Version history · v2', { exact: true }).click()
+
+  await click('Restore v1')
+  await page.getByText('Version history · v3', { exact: true }).waitFor()
   await page.locator('#provider').selectOption('subscription')
   await click('Save settings')
   await page

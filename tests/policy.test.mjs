@@ -104,3 +104,24 @@ test('catalog focus switches, filters families and respects verified quantities'
   assert.ok((await reply(s, c, 'Ada produk apa saja?')).fixed)
   assert.equal(ask('Manfaatnya apa?'), undefined)
 })
+
+import { snapshot, publish } from '../src/policy.mjs'
+test('rollback appends independent versions and rejects missing scopes', () => {
+  const s = {
+    products: [],
+    policy: structuredClone(defaults),
+    policyDraft: structuredClone(defaults),
+  }
+  snapshot(s)
+  s.policyDraft.instructions.voice = 'bright'
+  publish(s)
+  s.policyDraft.instructions.voice = 'new'
+  assert.equal(s.policy.instructions.voice, 'bright')
+  publish(s, 1)
+  assert.deepEqual(s.policy, defaults)
+  assert.equal(s.versions.length, 3)
+  assert.equal(s.versions[1].policy.instructions.voice, 'bright')
+  s.policyDraft.rules.push({ scope: 'unknown' })
+  assert.throws(() => publish(s))
+  assert.throws(() => publish(s, 33))
+})

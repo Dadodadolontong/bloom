@@ -14,3 +14,23 @@ test('only published preferences enter model instructions', () => {
   assert.match(prompt(), /gentle guide/)
   assert.throws(() => fields(defaults.instructions, { voice: '{{secret}}' }))
 })
+
+import { guards, mediaPlan } from '../src/policy.mjs'
+import { reply } from '../src/core.mjs'
+test('extra restrictions preserve stop and medical review', async () => {
+  const g = guards({ ...defaults.guards, topics: 'wholesale', media: 1 })
+  const s = { policy: { guards: g } }
+  assert.ok((await reply(s, {}, 'Wholesale')).human)
+  assert.ok((await reply(s, {}, 'stop wholesale')).stop)
+  assert.ok((await reply(s, {}, 'hamil')).human)
+  assert.throws(() => guards({ ...g, delay: 0 }))
+  assert.deepEqual(
+    mediaPlan(
+      { messages: [1, 2, 3].map((image) => ({ image })) },
+      { chat: [{ role: 'agent', image: 1, at: 20 }] },
+      g,
+      30,
+    ).map((m) => m.image),
+    [undefined, 2, undefined],
+  )
+})

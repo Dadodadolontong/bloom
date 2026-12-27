@@ -1239,10 +1239,43 @@ function policyPanel() {
       )
       .join('') +
     '<button>Save instructions draft</button></form></details>' +
+    guardPanel(d.guards) +
     publication() +
     '</article>'
   )
 }
 function publication() {
   return '<form data-action="publish"><button>Publish saved draft</button></form>'
+}
+
+function guardPanel(g) {
+  if (!g) return ''
+  return (
+    '<details><summary>Guardrails and escalation</summary><p>Medical topics, complaints and human requests always require review.</p><form data-action="guards">' +
+    Object.entries({
+      topics: 'Restricted phrases, comma separated',
+      examples: 'Escalation examples, one literal phrase per line',
+      reason: 'Internal handoff reason',
+      media: 'Max photos per reply (0–20)',
+      cooldown: 'Repeat photo cooldown in seconds (0–86400)',
+      delay: 'Delay between messages in ms (500–30000)',
+    })
+      .map(
+        ([k, label]) =>
+          '<label>' +
+          label +
+          (typeof g[k] === 'number'
+            ? '<input type="number" required name="' +
+              k +
+              '" value="' +
+              g[k] +
+              '">'
+            : '<textarea name="' + k + '">' + h(g[k]) + '</textarea>') +
+          '</label>',
+      )
+      .join('') +
+    '<label>Require review for every sales turn<select name="review"><option value="no">No</option><option value="yes" ' +
+    (g.review === 'yes' ? 'selected' : '') +
+    '>Yes</option></select></label><button>Save guardrails draft</button></form></details>'
+  )
 }

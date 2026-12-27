@@ -238,6 +238,22 @@ export async function reply(s, c, text) {
     return { human: true, sensitive: true, text: 'I’ll pass this to our team.' }
   if (/later|snooze|nanti/.test(t))
     return { pause: true, text: 'Reminders paused for 7 days.' }
+  const g = s.policy?.guards
+  if (
+    g &&
+    (g.review === 'yes' ||
+      [g.topics, g.examples]
+        .join(',')
+        .toLowerCase()
+        .split(/[,\n]/)
+        .some((v) => v.trim() && t.includes(v.trim())))
+  )
+    return {
+      human: true,
+      sensitive: true,
+      text: '',
+      reason: g.reason || 'Review required',
+    }
   const matches = s.products.filter((p) => t.includes(p.name.toLowerCase()))
   if (matches.length > 1)
     return {

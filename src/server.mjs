@@ -1,4 +1,4 @@
-import { defaults, fields } from './policy.mjs'
+import { defaults, fields, guards, mediaPlan } from './policy.mjs'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
@@ -50,6 +50,8 @@ const keys = keyStore(db, e.ADMIN_PASSWORD)
 s.globalAutopilot ??= true
 s.policy ??= structuredClone(defaults)
 s.policyDraft ??= structuredClone(s.policy)
+for (const p of [s.policy, s.policyDraft])
+  p.guards ??= structuredClone(defaults.guards)
 s.agent ??= {
   provider: 'local',
   model: '',
@@ -147,7 +149,9 @@ async function sendOptions(c, answer, ticket, index = 0) {
     c.mode !== 'Autopilot'
   )
     return
-  const messages = answer.messages ?? [answer]
+  if (!index)
+    answer = { ...answer, messages: mediaPlan(answer, c, s.policy.guards) }
+  const messages = answer.messages
   const part = messages[index]
   const product = s.products[answer.productIndex]
   if (
@@ -165,7 +169,7 @@ async function sendOptions(c, answer, ticket, index = 0) {
       pending.set(c.id, ticket)
       setTimeout(
         () => serial(() => sendOptions(c, answer, ticket, index + 1)),
-        850,
+        s.policy.guards.delay,
       )
     }
   } finally {
@@ -269,7 +273,7 @@ async function incoming(c, text) {
   }
   if (result.human) {
     c.mode = 'Human'
-    c.reason = 'Review customer request'
+    c.reason = result.reason || 'Review customer request'
     c.draft = result.text
     return
   }
@@ -362,6 +366,9 @@ async function action(b) {
       if (!demo) throw Error('Demo only')
       await incoming(c, b.text)
       break
+    case 'guards':
+      s.policyDraft.guards = guards(b)
+      return
     case 'instructions':
       s.policyDraft.instructions = fields(defaults.instructions, b)
       return
@@ -384,6 +391,9 @@ async function action(b) {
       }
       break
     case 'play': {
+      const check = await reply(s, c || { chat: [] }, b.text)
+      if (check.sensitive)
+        return { ...check, source: check.reason || 'Safety review' }
       if (s.agent.autopilot && b.preview === 'auto') {
         const client = c || { id: 'sample', chat: [] }
         const rules = await reply(s, client, b.text)
@@ -408,6 +418,8 @@ async function action(b) {
     case 'suggest': {
       const text = c.chat.findLast((m) => m.role === 'customer')?.text
       if (!text) throw Error('No customer message yet')
+      const check = await reply(s, c, text)
+      if (check.sensitive) throw Error(check.reason || 'Human review required')
       return await draft(s, c, text, e, keys)
     }
     case 'checkout':

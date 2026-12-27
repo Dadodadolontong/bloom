@@ -1,3 +1,4 @@
+import { blocked, timeline, opportunities } from './automation.mjs'
 export const day = 86400000
 export function sachetCount(u) {
   if (u.quantity !== undefined) return u.quantity
@@ -86,7 +87,7 @@ export function seed(demo) {
     products,
     customers: [],
     orders: [],
-    enabled: [false, false, false],
+    enabled: [false, false, false, false, false],
     seen: [],
     log: [],
     tone: 'Friendly, concise and helpful',
@@ -182,7 +183,10 @@ export function purchaseProfile(s, c, now = Date.now()) {
   )
   const paid = orders.filter(qualifies).sort((a, b) => a.paid - b.paid)
   const count = paid.length
-  const total = paid.reduce((sum, o) => sum + o.total, 0)
+  const total = paid.reduce(
+    (sum, o) => sum + o.total - (o.refundAmount || 0),
+    0,
+  )
   const frequency = new Map()
   for (const o of paid) frequency.set(o.p, (frequency.get(o.p) || 0) + 1)
   return {
@@ -241,26 +245,16 @@ export function schedules(s, c, now = Date.now()) {
           ? latest
           : shipped.at(-1))
       const date = o.fulfilled ? estimate : undefined
-      const contact = o.remindAt ?? (date ? date - 7 * day : undefined)
+      const events = timeline(s, o, date)
+      const contact = events.find(([k]) => k === 1)?.[1]
       const kind =
-        !o.paid && o.url && now - o.at >= day
-          ? 2
-          : date && now >= contact
-            ? 1
-            : date && !o.remindAt && now - o.fulfilled >= 3 * day
-              ? 0
-              : -1
-      const ready = Boolean(
-        s.globalAutopilot !== false &&
-        kind >= 0 &&
-        !o.sent.includes(kind) &&
-        c.consent &&
-        c.mode === 'Autopilot' &&
-        now >= c.pause &&
-        now - (c.last || 0) >= day &&
-        sellingUnit(s.products[o.p], o.unitId)?.stock,
-      )
-      return { o, date, contact, kind, ready }
+        events.findLast(
+          ([k, at]) => at <= now && (k < 3 || s.enabled[k]),
+        )?.[0] ?? -1
+      const stock = Boolean(sellingUnit(s.products[o.p], o.unitId)?.stock)
+      const ready =
+        stock && kind >= 0 && !o.sent.includes(kind) && !blocked(s, c, now)
+      return { o, date, contact, kind, ready, stock }
     })
     .sort((a, b) => (a.contact ?? Infinity) - (b.contact ?? Infinity))
 }
@@ -270,14 +264,24 @@ export function due(s, c, now = Date.now()) {
   return rows.find((x) => x.date && x.date <= now) ?? rows[0] ?? {}
 }
 
-export function reminderBatch(s, c, now = Date.now()) {
-  const eligible = schedules(s, c, now).filter(
-    (x) => x.ready && s.enabled[x.kind],
-  )
-  const refills = eligible.filter((x) => x.kind === 1)
-  return refills.length ? refills : eligible.slice(0, 1)
+export function preview(s, c, now = Date.now(), policy = s.outreach) {
+  return opportunities(s, c, schedules(s, c, now), now, policy)
 }
-
+export function reminderBatch(s, c, now = Date.now(), policy) {
+  const eligible = preview(s, c, now, policy).filter((x) => x.ready)
+  const refill = eligible.find((x) => x.kind !== 0 && x.kind !== 2)
+  if (!refill) return eligible.slice(0, 1)
+  return eligible.filter((x) => x.kind === refill.kind)
+}
+export function reminderText(s, batch) {
+  const [{ o, kind }] = batch
+  if (batch.length === 1) return reminder(s, o, kind)
+  return (
+    'Running low on ' +
+    batch.map((x) => orderName(x.o)).join(', ') +
+    '? Reply with the product you would like to reorder. Reply STOP to opt out.'
+  )
+}
 export function setReminder(s, c, o, at, source, now = Date.now()) {
   if (!schedules(s, c, now).some((x) => x.o === o && x.date))
     throw Error('Schedule has changed')
@@ -311,6 +315,10 @@ export function reminder(s, o, k) {
         ' order arrive? Is there anything we can help with?',
       'Running low on ' + name + '? Reply REORDER to review your next order.',
       'Still interested in ' + name + '? Your checkout link is ' + o.url,
+      'Ready to reorder ' + name + '? Reply REORDER to review the details.',
+      'One last check: would you like to reorder ' +
+        name +
+        '? Reply REORDER if interested.',
     ][k] + ' Reply STOP to opt out.'
   )
 }

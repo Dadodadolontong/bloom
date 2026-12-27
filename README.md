@@ -13,7 +13,7 @@ Open [Bloom connected workspace](http://127.0.0.1:4318). The separate demo on 43
 2. In Settings choose Link WhatsApp. On a dedicated test phone open WhatsApp, Linked devices, Link a device. Scan the QR directly on the screen. Request a new one if it expires. Never share the QR, session files, credentials or raw Docker logs.
 3. Click Check connection. Wait for WhatsApp connected. This setup uses the Baileys linked-device connection, not a Meta Cloud API account. Linking allows the service to receive and store messages and send as that number.
 4. Send a short greeting from a separate test phone. New live conversations default to Autopilot and can reply immediately. Verify one reply on the other phone. Choose Take over to pause automatic replies or Copilot for drafts. The selected mode persists for that conversation. Demo contacts start in Copilot.
-5. To disconnect, revoke the linked session on the phone. Stop the stack if needed. The connected catalog starts empty. Add approved products before testing product replies. External checkout and model keys are optional settings in .env.bloom. This Compose setup leaves live automated reminders off.
+5. To disconnect, revoke the linked session on the phone. Stop the stack if needed. The connected catalog starts empty. Add approved products before testing product replies. External checkout and model keys are optional settings in .env.bloom. Live automated reminders default to off.
 
 ### Operations
 
@@ -81,9 +81,9 @@ The dashboard shows all-time buyers with at least two paid orders divided by all
 
 ### Customer profiles and replenishment
 
-In Customers, select a buyer type, due status or Inactive. Inactivity starts 90 days after the last qualifying purchase by default. Administrators can change this threshold. Open the buyer type beside a name or use Customer profile in Inbox. Spending, frequency and average intervals use paid orders excluding cancellations and recorded full refunds. Administrators can record an already completed refund in Orders. This does not move money or change stock.
+In Customers, select a buyer type, due status or Inactive. Inactivity starts 90 days after the last qualifying purchase by default. Administrators can change this threshold. Open the buyer type beside a name or use Customer profile in Inbox. Spending, frequency and average intervals use paid orders excluding cancellations and recorded full refunds. Administrators can record completed partial and full refunds in Orders. Revenue uses the remaining balance.
 
-Each fulfillment adds the purchased unit's interval times quantity to the later of fulfillment or prior estimated depletion. A replacement checkout pauses that product's refill prompts. Staff can record a requested local reminder time on a fulfilled product without changing depletion. An override replaces the usual seven-day lead time and suppresses the post-purchase check for that cycle. Eligible simultaneous refills share one message. Consent and takeover rules still apply. Consent history starts with changes recorded after this upgrade.
+Each fulfillment adds the purchased unit's interval times quantity to the later of fulfillment or prior estimated depletion. A replacement checkout pauses that product's refill prompts. Staff can record a requested local reminder time on a fulfilled product without changing depletion. An override replaces the normal sequence with a single reorder reminder for that cycle. Eligible simultaneous refills share one message. Consent and takeover rules still apply. Consent history starts with changes recorded after this upgrade.
 
 Run the scheduling regressions with `node --test tests/replenishment.test.mjs` and the profile workflow with `npm run browser`.
 
@@ -115,15 +115,39 @@ Use a private .env file in the project root. Restart after changes. Never commit
 | ALLOW_REMINDERS | Live proactive sends disabled unless set to 1. Only enable after validating outreach permissions, timing and provider template requirements. |
 | PORT, DB_FILE | Optional local port and database overrides |
 
-Configure Evolution or a gateway to POST JSON to /evolution with Authorization set to Bearer followed by HOOK_SECRET. Expect instance, event messages.upsert, data.key.id, data.key.remoteJid and data.message.conversation or extendedTextMessage.text. Only direct s.whatsapp.net chats are handled. Outbound requests use POST /message/sendText/{instance} for text and /message/sendMedia/{instance} for image captions. Verify the exact schema with the installed version. No outbound template support or delivery receipt tracking is included.
+Configure Evolution or a gateway to POST JSON to /evolution with Authorization set to Bearer followed by HOOK_SECRET. Expect instance, event messages.upsert, data.key.id, data.key.remoteJid and data.message.conversation or extendedTextMessage.text. Only direct s.whatsapp.net chats are handled. Outbound requests use POST /message/sendText/{instance} for text and /message/sendMedia/{instance} for image captions. Verify the exact schema with the installed version. Include data.messageTimestamp in Unix seconds to establish the reminder session window. Missing or stale timestamps require a template. Delivery receipts are not tracked.
 
-A payment provider adapter must accept POST JSON with id, total, currency (IDR), product and quantity, returning an HTTPS url. Verify provider signatures on the adapter before it posts id, status paid, total and currency to /payment with the gateway bearer token. Never forward unverified payment events. Failed checkouts reserve stock until reconciled manually. No live refunds, expiration handling or payment provider is bundled.
+### Automation controls
+
+In Automations, save timing and limits before enabling stages. Existing stage switches are retained. New switches default to off. The scheduler checks each minute even if the browser is closed. Run now uses the same eligibility checks and can send real messages. When a stage is missed, only the latest applicable enabled stage runs. A recent checkout or paid order supersedes the preceding schedule for that product. A requested date uses the reorder reminder switch.
+
+| Template setting | Stage | Default timing |
+| --- | --- | --- |
+| REMINDER_TEMPLATE_2 | Unpaid checkout | 24 hours after creation |
+| REMINDER_TEMPLATE_0 | Satisfaction | 3 days after fulfillment |
+| REMINDER_TEMPLATE_1 | Reorder reminder | 7 days before depletion |
+| REMINDER_TEMPLATE_3 | Reorder due | On estimated depletion |
+| REMINDER_TEMPLATE_4 | Final follow-up | 7 days after depletion |
+
+Defaults suppress attempts from 21:00 to 07:00 Jakarta time and cap reminders at one per rolling day and three per rolling week. Equal quiet-hour values disable quiet hours. Submitted, failed and unconfirmed attempts all count. Staff takeover blocks queued sends. A provider request already submitted cannot be recalled. Inspect Delivery history and check the provider before retrying an uncertain send.
+
+Live reminders require ALLOW_REMINDERS=1, consent, Autopilot and available inventory. Within 24 hours of a timestamped inbound message Bloom can send session text. Otherwise it skips delivery unless the stage has an approved template identifier, an HTTPS TEMPLATE_URL and a server-side TEMPLATE_KEY. The template adapter receives a bearer-authenticated POST with template, number, stage, requestId and orders containing id, product and optionally the checkout url. It must validate the approved template, opt-out wording and applicable provider rules, deduplicate requestId and return JSON with accepted set to true on submission. No free-text fallback is used. The preview shows intended content for session messages and product context for templates. Configure and test the adapter before enabling live outreach.
+
+### Payments and fulfillment
+
+The checkout adapter receives a bearer-authenticated POST with id, total, currency (IDR), product, quantity, unit, unitId, unitPrice and expiresAt (Unix milliseconds). It must enforce the deadline and return an HTTPS url, optionally with an earlier expiresAt. New links default to 48 hours. Old live links without a known deadline remain reserved for manual review. Verify cancellation at the provider before cancelling in Bloom. Local cancellation and expiry release reserved units once. Replace link creates and sends a fresh checkout after checking stock, price and newer orders.
+
+Verify provider signatures in the adapter. POST verified transactions to /payment using the HOOK_SECRET bearer token. Supply id, currency, original total, status and a unique transaction reference. Use status paid for payments (legacy callbacks can omit reference). Use status refund with a unique reference and incremental amount in whole IDR for each refund. Use restock true only when the final refund returns all shipped units. Full refunds release unshipped units automatically. Late payments on closed orders require admin review and available stock before verification.
+
+Admins can record a verified transaction in Orders using the same reference as the gateway. History records actor, time, amount and reference. Recording a transaction does not initiate a payment or refund. A provider account and adapters are external dependencies.
+
+Run focused tests with `node --test tests/automation.test.mjs tests/dispatch.test.mjs tests/integration.test.mjs`. The dispatch test uses synthetic records and local mock endpoints.
 
 ## Pilot limits
 
 Model drafts can be inaccurate and keyword escalation is incomplete. Review catalog claims and supervise conversations in Copilot first. Only the CRM's takeover button pauses the agent. Sending from a separate phone does not switch modes.
 
-Before production, add individual staff accounts, access controls, backup and restore procedures, provider-specific consent and template enforcement, reconciliation for uncertain sends, and tests against controlled staging accounts. The app serializes requests and stores one SQLite state document for small pilots. The product plan in PLAN.md includes future work.
+Before production, validate staff access and provider-specific consent, test approved templates with controlled staging accounts, and add backup, restore and delivery reconciliation procedures. The app serializes requests and stores one SQLite state document for small pilots. The product plan in PLAN.md includes future work.
 
 ## Sales agent configuration
 

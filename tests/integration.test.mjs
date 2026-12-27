@@ -191,6 +191,24 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     assert.equal((await api('payment', { ...data, total: 100 })).status, 400)
     await api('payment', data)
     assert.ok((await state()).orders[0].paid)
+    assert.ok(sent[1][1].expiresAt > Date.now())
+    await api('payment', data)
+    const refund = {
+      ...data,
+      status: 'refund',
+      reference: 'sample-gateway',
+      amount: 100,
+    }
+    assert.equal((await api('payment', refund, 'bad')).status, 403)
+    assert.equal((await api('payment', refund)).status, 200)
+    assert.equal((await api('payment', refund)).status, 200)
+    const reconciled = (await state()).orders[0]
+    assert.equal(reconciled.refundAmount, 100)
+    assert.deepEqual(
+      reconciled.audit.map((x) => x.type),
+      ['Payment', 'Refund'],
+    )
+    assert.equal((await api('payment', { ...refund, amount: 101 })).status, 400)
     await api('action', { action: 'mode', id, mode: 'Human' })
     await globalMode(false)
     await globalMode(true)

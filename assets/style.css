@@ -116,6 +116,36 @@ header {
   padding: 16px 3.5%;
   border-bottom: 1px solid #ececf3;
 }
+
+form[data-action='automation'] .row {
+  border-top: 1px solid #eeeef4;
+  padding: 8px 0;
+}
+form[data-action='automation'] .grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+}
+form[data-action='automation'] label,
+form[data-action='automation'] input {
+  min-width: 0;
+  width: 100%;
+}
+form[data-action='automation'] .row label {
+  width: min(210px, 100%);
+}
+.scroll details p {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  width: 240px;
+}
+@media (max-width: 600px) {
+  form[data-action='automation'] .row label {
+    margin: 0;
+    flex: 1 1 55%;
+  }
+  form[data-action='automation'] .row b {
+    flex: 1 1 70%;
+  }
+}
 header input {
   background: #f7f8fb;
   width: 300px;

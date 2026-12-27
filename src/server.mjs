@@ -6,6 +6,12 @@ import {
   rank,
   routing,
 } from './escalation.mjs'
+import {
+  defaults as automationDefaults,
+  settings,
+  stages,
+} from './automation.mjs'
+import { reconcile, reserve, expire, closeCheckout } from './payments.mjs'
 import { saveBrand, factTypes, importPages, updateFact } from './knowledge.mjs'
 import { teamStore } from './team.mjs'
 import { receive, escalate, complete, queueFor } from './responses.mjs'
@@ -45,12 +51,10 @@ import {
   orderName,
   customer,
   order,
-  pay,
   fulfill,
   reminderBatch,
   setReminder,
-  qualifies,
-  reminder,
+  reminderText,
   day,
 } from './core.mjs'
 const e = process.env,
@@ -80,6 +84,16 @@ db.exec(
   'CREATE TABLE IF NOT EXISTS unit_images(id TEXT PRIMARY KEY, data BLOB NOT NULL)',
 )
 migrateUnits(s)
+s.automation ??= structuredClone(automationDefaults)
+while (s.enabled.length < stages.length) s.enabled.push(false)
+const templates = stages.map((_, i) => e['REMINDER_TEMPLATE_' + i])
+const outreach = {
+  demo,
+  allowed: e.ALLOW_REMINDERS === '1',
+  templates: templates.map((name) =>
+    Boolean(name && e.TEMPLATE_URL?.startsWith('https://') && e.TEMPLATE_KEY),
+  ),
+}
 const keys = keyStore(db, e.ADMIN_PASSWORD)
 s.globalAutopilot ??= true
 s.policy ??= structuredClone(defaults)
@@ -153,6 +167,7 @@ function notifyCS(c, kind, route = routing(s, c, '')) {
   save()
 }
 function handoff(c, reason, route = routing(s, c, '')) {
+  pending.delete(c.id)
   const already = c.mode === 'Human' && c.waiting?.event
   c.mode = 'Human'
   c.reason = reason
@@ -165,10 +180,21 @@ async function post(url, body, headers) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(10000),
   })
-  if (!r.ok) throw Error('Provider rejected request')
+  if (!r.ok)
+    throw Object.assign(Error('Provider rejected request'), {
+      rejected: r.status >= 400 && r.status < 500 && r.status !== 408,
+    })
   return r.json()
 }
-async function send(c, text, role = 'agent', image, actor, reminder = false) {
+async function send(
+  c,
+  text,
+  role = 'agent',
+  image,
+  actor,
+  reminder = false,
+  batch,
+) {
   if (!text?.trim()) throw Error('Empty message')
   const photo =
     image &&
@@ -178,34 +204,62 @@ async function send(c, text, role = 'agent', image, actor, reminder = false) {
     role,
     actor: actor ? { id: actor.id, name: actor.name } : undefined,
     reminder,
+    requestId: reminder ? crypto.randomUUID() : undefined,
+    stage: batch?.[0].kind,
+    route: batch?.[0].route,
     image: photo ? image : undefined,
     text,
     at: Date.now(),
     status: demo ? 'Simulated' : 'Unconfirmed',
   }
+  if (reminder) c.last = m.at
   c.chat.push(m)
   c.draft = ''
   save()
   if (!demo) {
     try {
-      await post(
-        e.EVOLUTION_URL +
-          (photo ? '/message/sendMedia/' : '/message/sendText/') +
-          encodeURIComponent(e.INSTANCE),
-        photo
-          ? {
-              number: c.phone,
-              mediatype: 'image',
-              mimetype: 'image/jpeg',
-              fileName: 'product.jpg',
-              media: Buffer.from(photo).toString('base64'),
-              caption: text,
-            }
-          : { number: c.phone, text },
-        { apikey: e.EVOLUTION_KEY },
-      )
+      if (batch?.[0].route === 'Template') {
+        const result = await post(
+          e.TEMPLATE_URL,
+          {
+            template: templates[m.stage],
+            number: c.phone,
+            stage: m.stage,
+            orders: batch.map(({ o }) => ({
+              id: o.id,
+              product: orderName(o),
+              url: m.stage === 2 ? o.url : undefined,
+            })),
+            requestId: m.requestId,
+          },
+          { Authorization: 'Bearer ' + e.TEMPLATE_KEY },
+        )
+        if (result.accepted !== true) throw Error('Template unconfirmed')
+        m.text =
+          'Template ' +
+          templates[m.stage] +
+          ' · ' +
+          batch.map(({ o }) => orderName(o)).join(', ')
+      } else
+        await post(
+          e.EVOLUTION_URL +
+            (photo ? '/message/sendMedia/' : '/message/sendText/') +
+            encodeURIComponent(e.INSTANCE),
+          photo
+            ? {
+                number: c.phone,
+                mediatype: 'image',
+                mimetype: 'image/jpeg',
+                fileName: 'product.jpg',
+                media: Buffer.from(photo).toString('base64'),
+                caption: text,
+              }
+            : { number: c.phone, text },
+          { apikey: e.EVOLUTION_KEY },
+        )
       m.status = 'Submitted'
-    } catch {
+    } catch (err) {
+      if (err.rejected) m.status = 'Failed'
       handoff(c, 'Check delivery before retrying')
       throw Error(c.reason)
     }
@@ -217,6 +271,7 @@ async function checkout(c, p, q, unitId) {
   if (!demo && (!e.CHECKOUT_URL || !e.CHECKOUT_KEY))
     throw Error('Configure checkout adapter first')
   const o = order(s, c, p, q, unitId)
+  reserve(s, o)
   save()
   if (demo) o.url = origin + '/checkout/' + o.id
   else {
@@ -224,6 +279,7 @@ async function checkout(c, p, q, unitId) {
       e.CHECKOUT_URL,
       {
         id: o.id,
+        expiresAt: o.expiresAt,
         total: o.total,
         currency: 'IDR',
         quantity: q,
@@ -235,6 +291,11 @@ async function checkout(c, p, q, unitId) {
       { Authorization: 'Bearer ' + e.CHECKOUT_KEY },
     )
     if (!r.url?.startsWith('https://')) throw Error('Invalid checkout link')
+    if (r.expiresAt !== undefined) {
+      if (!Number.isSafeInteger(r.expiresAt) || r.expiresAt <= Date.now())
+        throw Error('Invalid checkout expiry')
+      o.expiresAt = Math.min(o.expiresAt, r.expiresAt)
+    }
     o.url = r.url
   }
   delete c.cart
@@ -410,6 +471,7 @@ async function incoming(c, text, received = Date.now()) {
     delete c.choosing
   }
   if (c.mode === 'Copilot') {
+    if (result.checkout && c.cart) c.cart.confirmed = true
     c.draft = result.checkout ? '' : result.text
     c.reason = result.checkout
       ? 'Cart confirmed. Use Create checkout to send the link.'
@@ -434,27 +496,41 @@ async function incoming(c, text, received = Date.now()) {
       : undefined,
   )
 }
-async function run() {
-  if (!s.globalAutopilot) return
-  if (!demo && e.ALLOW_REMINDERS !== '1') return
-  for (const c of s.customers) {
-    const batch = reminderBatch(s, c)
-    if (!c.waiting && batch.length && !pending.has(c.id)) {
-      const [{ o, kind }] = batch
-      const text =
-        batch.length === 1
-          ? reminder(s, o, kind)
-          : 'Running low on ' +
-            batch.map((x) => orderName(x.o)).join(', ') +
-            '? Reply with the product you would like to reorder.'
-      for (const item of batch) item.o.sent.push(item.kind)
-      c.last = Date.now()
+let running
+function run() {
+  running ??= dispatch().finally(() => {
+    running = undefined
+  })
+  return running
+}
+async function dispatch() {
+  await serial(() => {
+    expire(s)
+    save()
+  })
+  if ((!demo && !outreach.allowed) || !s.enabled.some(Boolean)) return
+  for (const c of [...s.customers]) {
+    await serial(async () => {
+      if (c.waiting || pending.has(c.id) || !s.globalAutopilot) return
+      const batch = reminderBatch(s, c, Date.now(), outreach)
+      if (!batch.length) return
+      for (const { o, kind } of batch) o.sent.push(kind)
       try {
-        await send(c, text, 'agent', undefined, undefined, true)
+        await send(
+          c,
+          reminderText(s, batch),
+          'agent',
+          undefined,
+          undefined,
+          true,
+          batch,
+        )
       } catch {
+        /* Delivery status and handoff were recorded by send. */
+      } finally {
         save()
       }
-    }
+    })
   }
 }
 async function action(b, user) {
@@ -566,10 +642,46 @@ async function action(b, user) {
         throw Error('Invalid inactivity period')
       s.inactiveDays = b.days
       break
-    case 'recordRefund':
-      if (!qualifies(o)) throw Error('Select a paid order')
-      o.refunded = Date.now()
+    case 'automation':
+      s.automation = settings(b)
       break
+    case 'verify':
+    case 'refund':
+      reconcile(
+        s,
+        o,
+        {
+          ...b,
+          status: b.action === 'verify' ? 'paid' : 'refund',
+          currency: 'IDR',
+          total: o.total,
+          restock: b.restock === 'on',
+        },
+        user.username,
+      )
+      break
+    case 'replace': {
+      if (!o.cancelled || o.review || o.paid || o.replacedBy)
+        throw Error('Cannot replace this order')
+      const unit = sellingUnit(s.products[o.p], o.unitId)
+      if (!unit || unit.price !== o.unitPrice)
+        throw Error('Price changed. Confirm a new cart first.')
+      const buyer = s.customers.find((x) => x.id === o.customer)
+      if (
+        s.orders.some(
+          (x) =>
+            x.customer === o.customer &&
+            x.p === o.p &&
+            !x.cancelled &&
+            x.at >= o.at,
+        )
+      )
+        throw Error('A newer order exists')
+      const text = await checkout(buyer, o.p, o.q, o.unitId)
+      o.replacedBy = s.orders[0].id
+      await send(buyer, text, 'staff', undefined, user)
+      break
+    }
     case 'consent':
       c.consent = !c.consent
       ;(c.consentHistory ??= []).push({
@@ -700,17 +812,13 @@ async function action(b, user) {
       fulfill(o)
       break
     case 'cancel':
-      if (o.paid || o.cancelled || !demo) throw Error('Cannot cancel')
-      o.cancelled = true
-      sellingUnit(s.products[o.p], o.unitId).stock += o.q
+      closeCheckout(s, o, 'Cancelled', user.username)
       break
     case 'toggle':
       if (!demo && e.ALLOW_REMINDERS !== '1')
         throw Error('Live outreach disabled in server configuration')
+      if (!Number.isInteger(b.k) || !stages[b.k]) throw Error('Unknown stage')
       s.enabled[b.k] = !s.enabled[b.k]
-      break
-    case 'run':
-      await run()
       break
     default:
       throw Error('Unknown action')
@@ -722,14 +830,7 @@ function serial(fn) {
   queue = task.catch(() => {})
   return task
 }
-setInterval(
-  () =>
-    serial(async () => {
-      await run()
-      save()
-    }),
-  60000,
-)
+setInterval(() => run().catch((err) => console.error(err.message)), 60000)
 createServer(async (req, res) => {
   function out(data, status = 200, type = 'application/json') {
     res.writeHead(status, {
@@ -768,15 +869,23 @@ createServer(async (req, res) => {
       return image ? out(image.data, 200, 'image/jpeg') : out({}, 404)
     }
     if (
-      ['/', '/app.js', '/style.css', '/core.mjs'].includes(path) ||
+      [
+        '/',
+        '/app.js',
+        '/style.css',
+        '/core.mjs',
+        '/automation.mjs',
+        '/payments.mjs',
+      ].includes(path) ||
       path.startsWith('/checkout/')
     ) {
-      const file =
-        path === '/core.mjs'
-          ? 'src/core.mjs'
-          : path === '/app.js' || path === '/style.css'
-            ? 'assets' + path
-            : 'assets/index.html'
+      const file = ['/core.mjs', '/automation.mjs', '/payments.mjs'].includes(
+        path,
+      )
+        ? 'src' + path
+        : path === '/app.js' || path === '/style.css'
+          ? 'assets' + path
+          : 'assets/index.html'
       return out(
         readFileSync(file),
         200,
@@ -812,21 +921,20 @@ createServer(async (req, res) => {
       if (!team.current(token)) return out({}, 401)
       return out(queueFor(s))
     }
+    if (path === '/action' && b.action === 'run') {
+      if (team.current(token)?.role !== 'admin') return out({}, 403)
+      await run()
+      return out({})
+    }
     await serial(async () => {
       try {
+        expire(s)
         if (path === '/evolution' || path === '/payment') {
           if (demo || req.headers.authorization !== 'Bearer ' + e.HOOK_SECRET)
             return out({}, 403)
           if (path === '/payment') {
             const o = s.orders.find((x) => x.id === b.id)
-            if (
-              !o ||
-              b.total !== o.total ||
-              b.currency !== 'IDR' ||
-              b.status !== 'paid'
-            )
-              throw Error('Invalid payment')
-            pay(s, o)
+            reconcile(s, o, b)
           } else {
             const d = b.data,
               k = d?.key,
@@ -850,6 +958,13 @@ createServer(async (req, res) => {
             const c =
               s.customers.find((x) => x.phone === phone) ||
               customer(s, d.pushName || b.pushName || phone, phone)
+            const timestamp = Number(d.messageTimestamp) * 1000
+            if (
+              Number.isSafeInteger(timestamp) &&
+              timestamp > 0 &&
+              timestamp <= arrived
+            )
+              c.sessionAt = Math.max(c.sessionAt || 0, timestamp)
             s.seen.push(k.id)
             try {
               await incoming(c, text || '[Unsupported attachment]', arrived)
@@ -862,8 +977,12 @@ createServer(async (req, res) => {
 
         if (path === '/public' && demo) {
           const o = s.orders.find((x) => x.id === b.id)
-          if (!o || o.cancelled) throw Error('Checkout unavailable')
-          if (b.pay) pay(s, o)
+          if (!o) throw Error('Checkout unavailable')
+          if (o.cancelled && !b.pay)
+            return out({ closed: o.closed || 'Cancelled' })
+          if (o.cancelled) throw Error('Checkout unavailable')
+          if (b.pay)
+            reconcile(s, o, { total: o.total, currency: 'IDR', status: 'paid' })
           return out({
             name: orderName(o),
             total: o.total,
@@ -970,6 +1089,8 @@ createServer(async (req, res) => {
               ? s.products
               : s.products.map(legacyProduct),
             providers: user.role === 'admin' ? options(e, keys) : [],
+            outreach,
+            automation: s.automation,
             generating: Array.from(pending.keys()),
             checkout: !!e.CHECKOUT_URL && !!e.CHECKOUT_KEY,
             connected: !!e.EVOLUTION_URL && !!e.EVOLUTION_KEY,

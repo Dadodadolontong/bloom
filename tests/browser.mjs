@@ -392,6 +392,27 @@ try {
   await click('Restore automatic date')
   await page.locator('dialog p').filter({ hasText: '(Automatic)' }).waitFor()
   await click('Close')
+  await click('Automations')
+  await page.locator('[name=stage2]').fill('18')
+  await page.locator('[name=quietEnd]').fill('21')
+  await click('Save automation settings')
+  await page.locator('[name=stage2][value="18"]').waitFor()
+  await page.locator('[data-do="toggle:1"]').click()
+  await page
+    .locator('[data-do="toggle:1"]')
+    .filter({ hasText: 'Disable' })
+    .waitFor()
+  await page.getByText('Upcoming messages', { exact: true }).waitFor()
+  await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/state')),
+    click('Run now'),
+  ])
+  await click('Orders')
+  await click('Record refund')
+  await page.locator('dialog [name=reference]').fill('sample-refund')
+  await page.locator('dialog [name=amount]').fill('100')
+  await click('Continue')
+  await page.getByText('Refunded Rp100', { exact: true }).first().waitFor()
   console.log('Browser checks passed')
 } finally {
   await browser?.close()

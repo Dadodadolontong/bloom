@@ -1,7 +1,12 @@
+import { stages } from '/automation.mjs'
+import { balance } from '/payments.mjs'
 import {
   money,
   due,
   schedules,
+  preview,
+  reminderBatch,
+  reminderText,
   purchaseProfile,
   qualifies,
   day,
@@ -305,8 +310,8 @@ function dashboard() {
     if (again) repeat.add(o.customer)
     seen.add(o.customer)
     if (i >= 0 && i < 7) {
-      bars[i][+again] += o.total
-      revenue += o.total
+      bars[i][+again] += balance(o)
+      revenue += balance(o)
       count++
     }
   }
@@ -342,7 +347,7 @@ function dashboard() {
         8,
         'All-time buyers',
       ],
-      ['Reorders due', list.length, 10, 'Overdue or next 7 days'],
+      ['Reorders due', list.length, 10, 'Overdue or approaching reorder'],
     ]
       .map(
         ([label, value, i, sub], j) =>
@@ -518,39 +523,203 @@ function inbox() {
     '</article></div>'
   )
 }
+function automationPage() {
+  const cfg = s.automation
+  const plans = []
+  const history = []
+  for (const c of s.customers) {
+    const entries = preview(s, c)
+    const batch = reminderBatch(s, c)
+    for (const item of entries) {
+      const group = batch.some((x) => x.o === item.o && x.kind === item.kind)
+      if (group && batch[0].o !== item.o) continue
+      const items = group ? batch : [item]
+      const text =
+        item.route === 'Template'
+          ? 'Approved template · ' + items.map((x) => orderName(x.o)).join(', ')
+          : reminderText(s, items)
+      const status = s.generating.includes(c.id)
+        ? 'Pending reply'
+        : item.reason ||
+          (group ? 'Ready' : item.ready ? 'Waiting turn' : 'Scheduled')
+      plans.push({
+        at: item.at,
+        row: [
+          h(c.name),
+          h(stages[item.kind][0]),
+          h(new Date(item.at).toLocaleString()),
+          pill(status),
+          h(item.route),
+          '<details><summary>Preview</summary><p>' + h(text) + '</p></details>',
+        ],
+      })
+    }
+    for (const m of c.chat.filter((m) => m.reminder))
+      history.push({
+        at: m.at,
+        row: [
+          h(c.name),
+          h(new Date(m.at).toLocaleString()),
+          h(stages[m.stage]?.[0] || 'Reminder'),
+          pill(m.status),
+          h(m.route || '—'),
+          '<details><summary>Message</summary><p>' +
+            h(m.text) +
+            '</p></details>',
+        ],
+      })
+  }
+  return (
+    '<article><h2>Follow-up sequence</h2><p>Each stage runs once per order. When several stages are overdue only the latest enabled stage applies.</p><form data-action="automation">' +
+    [2, 0, 1, 3, 4]
+      .map(
+        (k) =>
+          '<div class="row"><b>' +
+          stages[k][0] +
+          '</b>' +
+          pill(s.enabled[k] ? 'Enabled' : 'Off', s.enabled[k] ? 'green' : '') +
+          '<label class="push">' +
+          stages[k][1] +
+          '<input type="number" min="' +
+          (k === 3 ? 0 : 1) +
+          '" required name="stage' +
+          k +
+          '" value="' +
+          cfg.timing[k] +
+          '"></label>' +
+          btn(s.enabled[k] ? 'Disable' : 'Enable', 'toggle:' + k) +
+          '</div>',
+      )
+      .join('') +
+    '<hr><h3>Contact limits and checkout expiry</h3><p>Quiet hours use Jakarta time (0–23). Equal start and end disable quiet hours. Contact limits count reminder attempts over rolling windows.</p><div class="grid">' +
+    [
+      ['Quiet from', 'quietStart'],
+      ['Quiet until', 'quietEnd'],
+      ['Per 24 hours', 'daily'],
+      ['Per 7 days', 'weekly'],
+      ['New checkout lifetime (hours)', 'expiry'],
+    ]
+      .map(([title, key]) => field(title, key, cfg[key], 'number'))
+      .join('') +
+    '</div><button class="primary">Save automation settings</button></form></article>' +
+    '<article class="stack"><h2>Upcoming messages</h2><p>Scheduled times use your local time. Eligibility is checked again at send time. Outside a session, the template service supplies the approved wording.</p>' +
+    table(
+      [
+        'Customer',
+        'Stage',
+        'Earliest time',
+        'Current check',
+        'Channel',
+        'Message',
+      ],
+      plans.sort((a, b) => a.at - b.at).map((x) => x.row),
+    ) +
+    '</article><article class="stack"><h2>Delivery history</h2>' +
+    table(
+      ['Customer', 'Time', 'Stage', 'Status', 'Channel', 'Content'],
+      history.sort((a, b) => b.at - a.at).map((x) => x.row),
+    ) +
+    '</article>'
+  )
+}
+function orderControls(o) {
+  const admin = s.user.role === 'admin'
+  const audit = o.audit?.length
+    ? '<details><summary>History</summary>' +
+      o.audit
+        .map(
+          (x) =>
+            '<p>' +
+            h(new Date(x.at).toLocaleString()) +
+            ' · ' +
+            h(x.type) +
+            ' · ' +
+            h(x.actor) +
+            ' · ' +
+            money(x.amount) +
+            ' · ' +
+            h(x.reference) +
+            (x.restocked ? ' · Restocked ' + x.restocked : '') +
+            '</p>',
+        )
+        .join('') +
+      '</details>'
+    : ''
+  let actions = ''
+  if (!o.cancelled && !o.paid) {
+    actions =
+      (o.url
+        ? '<a href="' +
+          h(o.url) +
+          '" target="_blank" rel="noopener">Checkout</a>'
+        : 'Review required') +
+      '<p>' +
+      (o.legacyHold
+        ? 'Verify expiry with provider'
+        : 'Expires ' + h(new Date(o.expiresAt).toLocaleString())) +
+      '</p>'
+    if (admin) actions += btn('Cancel', 'cancel:' + o.id, 'link')
+  }
+  if (admin && (!o.cancelled || o.review) && !o.paid)
+    actions += btn('Verify payment', 'verify:' + o.id, 'link')
+  if (admin && o.cancelled && !o.review && !o.replacedBy)
+    actions += btn('Replace link', 'replace:' + o.id, 'link')
+  if (qualifies(o)) {
+    if (!o.fulfilled) actions += btn('Mark fulfilled', 'fulfill:' + o.id)
+    if (admin) actions += btn('Record refund', 'refund:' + o.id, 'link')
+  }
+  return actions + audit
+}
+function carts() {
+  const rows = s.customers
+    .filter((c) => c.cart || c.choosing != null)
+    .map((c) => {
+      const cart = c.cart
+      const product = s.products[cart?.p ?? c.choosing]
+      return [
+        h(c.name),
+        h(product?.name),
+        cart ? money(cart.price * cart.q) : '—',
+        pill(
+          !cart
+            ? 'Draft'
+            : cart.confirmed
+              ? 'Confirmed · create link'
+              : 'Awaiting confirmation',
+        ),
+        btn('Open chat →', 'chat:' + c.id, 'link'),
+      ]
+    })
+  return rows.length
+    ? '<article><h2>Open carts</h2>' +
+        table(['Customer', 'Product', 'Quoted', 'Stage', ''], rows) +
+        '</article>'
+    : ''
+}
 function orders(list) {
   return table(
-    ['Customer', 'Product', 'Total', 'Date', 'Status', ''],
+    ['Customer', 'Product', 'Net total', 'Date', 'Status', ''],
     list.map((o) => [
       h(client(o.customer).name),
       h(orderName(o)) + ' × ' + o.q,
-      money(o.total),
+      money(balance(o)) +
+        (o.refundAmount ? '<p>Refunded ' + money(o.refundAmount) + '</p>' : ''),
       date(o.at),
       pill(
-        o.refunded
-          ? 'Refunded'
-          : o.cancelled
-            ? 'Cancelled'
-            : o.fulfilled
-              ? 'Fulfilled'
-              : o.paid
-                ? 'Paid'
-                : 'Unpaid',
+        o.review
+          ? 'Late payment · review'
+          : o.refunded
+            ? 'Refunded'
+            : o.cancelled
+              ? o.closed || 'Cancelled'
+              : o.fulfilled
+                ? 'Fulfilled'
+                : o.paid
+                  ? 'Paid'
+                  : 'Pending payment',
         qualifies(o) ? 'green' : '',
       ),
-      (qualifies(o) && s.user.role === 'admin'
-        ? btn('Record full refund', 'recordRefund:' + o.id, 'link')
-        : '') +
-        (o.refunded
-          ? ''
-          : o.cancelled || o.fulfilled
-            ? ''
-            : o.paid
-              ? btn('Mark fulfilled', 'fulfill:' + o.id)
-              : (o.url
-                  ? '<a href="' + h(o.url) + '" target="_blank">Checkout</a>'
-                  : 'Review required') +
-                (s.demo ? btn('Cancel', 'cancel:' + o.id, 'link') : '')),
+      orderControls(o),
     ]),
   )
 }
@@ -929,35 +1098,11 @@ function content() {
         '<article>No products yet. Add a product to start your catalog.</article>'
       )
     case 'Orders':
-      return '<article>' + orders(s.orders) + '</article>'
-    case 'Automations':
       return (
-        ['Satisfaction check', 'Reorder reminder', 'Unpaid checkout recovery']
-          .map(
-            (x, k) =>
-              '<article class="stack"><div class="row"><h2>' +
-              x +
-              '</h2>' +
-              pill(
-                s.enabled[k] ? 'Enabled' : 'Off',
-                s.enabled[k] ? 'green' : '',
-              ) +
-              btn(s.enabled[k] ? 'Disable' : 'Enable', 'toggle:' + k, 'push') +
-              '</div><p>' +
-              [
-                '3 days after fulfillment',
-                '7 days before estimated replenishment',
-                '24 hours after checkout',
-              ][k] +
-              ' · ' +
-              s.customers.filter((c) => {
-                return schedules(s, c).some((d) => d.ready && d.kind === k)
-              }).length +
-              ' eligible</p></article>',
-          )
-          .join('') +
-        '<p>Runs every minute while open on the server. Requires consent and Autopilot. At most one reminder per customer per day.</p>'
+        carts() + '<article class="stack">' + orders(s.orders) + '</article>'
       )
+    case 'Automations':
+      return automationPage()
     case 'AI Agent':
       return policyPanel() + agentScreen()
     default:
@@ -1085,6 +1230,13 @@ async function refresh() {
   if (location.pathname.startsWith('/checkout/')) {
     id = location.pathname.split('/').pop()
     const o = await api('public', { id })
+    if (o.closed) {
+      root.innerHTML =
+        '<article class="center"><h2>' +
+        h(o.closed) +
+        '</h2><p>Request a new checkout link from the store.</p></article>'
+      return
+    }
     root.innerHTML =
       '<article class="center">' +
       pill('Simulated checkout') +
@@ -1326,13 +1478,45 @@ document.onclick = (e) => {
       form.oninput = preview
       return preview()
     }
+
     if (
-      a === 'recordRefund' &&
+      a === 'cancel' &&
       !confirm(
-        'Record a completed full refund? This only updates Bloom. It does not return money or restock inventory.',
+        'Release the reservation? For live orders first verify cancellation with the payment provider.',
       )
     )
       return
+    if (
+      a === 'replace' &&
+      !confirm(
+        'Create and send a replacement checkout to this customer at the original price?',
+      )
+    )
+      return
+    if (a === 'verify' || a === 'refund') {
+      const o = s.orders.find((x) => x.id === v)
+      return modal(
+        a === 'verify' ? 'Verify payment' : 'Record completed refund',
+        '<p>' +
+          h(client(o.customer).name) +
+          ' · ' +
+          h(orderName(o)) +
+          ' · ' +
+          money(balance(o)) +
+          '</p><p>Check the provider transaction first. This records a completed transaction in Bloom only.</p>' +
+          '<input type="hidden" name="order" value="' +
+          h(o.id) +
+          '">' +
+          field('Transaction reference', 'reference', o.review || '') +
+          (a === 'refund'
+            ? field('Refund amount (IDR)', 'amount', balance(o), 'number') +
+              (o.fulfilled
+                ? '<label><input type="checkbox" name="restock"> Restock all returned units on full refund</label>'
+                : '<p>A full refund releases unshipped inventory.</p>')
+            : ''),
+        a,
+      )
+    }
     if (a === 'resetDate') {
       await action({ action: 'schedule', order: v, at: null })
       await refresh()
@@ -1415,7 +1599,7 @@ document.onsubmit = (e) => {
         if (a.length > 7) b.index = Number(a.slice(7))
         a = 'product'
       }
-      for (const k of ['price', 'stock', 'days', 'p', 'q'])
+      for (const k of ['price', 'stock', 'days', 'p', 'q', 'amount'])
         if (k in b) b[k] = Number(b[k])
       if (a === 'play')
         document.querySelector('#answer').textContent = 'Preparing preview…'

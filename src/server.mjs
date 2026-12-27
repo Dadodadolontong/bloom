@@ -1,10 +1,11 @@
 import {
-  saveBrand,
-  curatedReply,
-  factTypes,
-  importPages,
-  updateFact,
-} from './knowledge.mjs'
+  evaluate,
+  schedule,
+  saveEscalation,
+  rank,
+  routing,
+} from './escalation.mjs'
+import { saveBrand, factTypes, importPages, updateFact } from './knowledge.mjs'
 import { teamStore } from './team.mjs'
 import { receive, escalate, complete, queueFor } from './responses.mjs'
 import {
@@ -47,7 +48,6 @@ import {
   fulfill,
   due,
   reminder,
-  reply,
   day,
 } from './core.mjs'
 const e = process.env,
@@ -95,8 +95,11 @@ s.agent ??= {
 const pending = new Map()
 save()
 const team = teamStore(db, e.ADMIN_PASSWORD)
-function notifyCS(c, kind) {
+function notifyCS(c, kind, route = routing(s, c, '')) {
   const w = escalate(c, kind)
+  if (!w.priority || rank[route.priority || 'normal'] >= rank[w.priority])
+    w.priority = route.priority || 'normal'
+  w.availability = route.availability
   const recipients = team
     .list()
     .filter((u) => u.enabled && u.alerts && u.phone !== c.phone)
@@ -112,6 +115,10 @@ function notifyCS(c, kind) {
       number: u.phone,
       text:
         'Bloom CS · ' +
+        w.priority.toUpperCase() +
+        ' · ' +
+        w.availability +
+        ' · ' +
         (kind === 'Message'
           ? 'Pesan baru untuk staf'
           : 'Percakapan dialihkan ke staf') +
@@ -139,11 +146,11 @@ function notifyCS(c, kind) {
   }
   save()
 }
-function handoff(c, reason) {
+function handoff(c, reason, route = routing(s, c, '')) {
   const already = c.mode === 'Human' && c.waiting?.event
   c.mode = 'Human'
   c.reason = reason
-  if (!already) notifyCS(c, 'Handoff')
+  if (!already) notifyCS(c, 'Handoff', route)
 }
 async function post(url, body, headers) {
   const r = await fetch(url, {
@@ -261,35 +268,22 @@ async function sendOptions(c, answer, ticket, index = 0) {
     save()
   }
 }
-async function evaluate(state, c, text) {
-  const result = await reply(state, c, text)
-  const d = decision(state, c, text)
-  if (!result.sensitive && !result.stop && !result.pause) {
-    if (d.reason)
-      return { human: true, sensitive: true, text: '', reason: d.reason }
-    if (
-      !result.cart &&
-      !result.checkout &&
-      !result.unavailable &&
-      !result.fixed &&
-      !/\b(order|beli|pesan|checkout|buy)\b/i.test(text)
-    ) {
-      const info = curatedReply(state, resolveCatalog(state, c, text), text)
-      if (info) return info
-    }
-    if (d.clarify) return { fixed: true, text: d.clarify }
-  }
-  return result
-}
 async function incoming(c, text, received = Date.now()) {
   receive(c, received)
   pending.delete(c.id)
   c.chat.push({ role: 'customer', text, at: received })
-  const result = await evaluate(s, c, text)
+  const result = await evaluate(s, c, text, received)
   const d = decision(s, c, text)
   if (result.stop) c.consent = false
   if (result.pause) c.pause = Date.now() + 7 * day
-  if (c.mode === 'Human') return notifyCS(c, 'Message')
+  if (c.mode === 'Human') {
+    const route = routing(s, c, text, received)
+    if (route.priority === 'urgent') {
+      c.reason = route.reason
+      c.draft = route.ack || ''
+    }
+    return notifyCS(c, 'Message', route)
+  }
   const auto = c.mode === 'Autopilot'
   if (auto && !s.globalAutopilot && !result.sensitive) return
   const focus = resolveCatalog(s, c, text)
@@ -382,7 +376,7 @@ async function incoming(c, text, received = Date.now()) {
               ? answer.reason || 'Review customer request'
               : 'AI draft · review before sending'
           if (answer.human) handoff(c, c.reason)
-          c.draft = answer.human ? '' : answer.text
+          c.draft = answer.human ? routing(s, c, text).ack || '' : answer.text
           save()
         }),
       )
@@ -390,7 +384,11 @@ async function incoming(c, text, received = Date.now()) {
     return
   }
   if (result.human) {
-    handoff(c, result.reason || 'Review customer request')
+    handoff(
+      c,
+      result.reason || 'Review customer request',
+      result.priority ? result : undefined,
+    )
     c.draft = result.text
     return
   }
@@ -456,6 +454,12 @@ async function action(b, user) {
   const c = s.customers.find((x) => x.id === b.id),
     o = s.orders.find((x) => x.id === b.order)
   switch (b.action) {
+    case 'serviceHours':
+      s.policyDraft.hours = schedule(b)
+      return
+    case 'escalation':
+      saveEscalation(s, b)
+      return
     case 'brand':
       saveBrand(s, b)
       return
@@ -952,7 +956,14 @@ async function replay(state, lines) {
             : r.cart
               ? 'Confirm cart'
               : 'Reply',
-      reason: answer.reason,
+      reason: [
+        answer.priority,
+        answer.availability,
+        answer.reason,
+        answer.human && answer.text,
+      ]
+        .filter(Boolean)
+        .join(' · '),
       units: match.selected.map((u) => u.label + ' · ' + u.id),
       sends: sends.map((m) => ({
         text: m.text,

@@ -218,7 +218,11 @@ export function reminder(s, o, k) {
 }
 export async function reply(s, c, text) {
   const t = text.toLowerCase()
-  if (/\b(stop|unsubscribe|berhenti)\b/.test(t))
+  if (
+    /\b(stop|unsubscribe|berhenti)\b/.test(t) &&
+    (!/\b(obat|dokter|medication|medicine)\b/.test(t) ||
+      /^(stop|unsubscribe|berhenti)\b/.test(t.trim()))
+  )
     return { stop: true, text: 'Reminders stopped.' }
   if (
     /doctor|dokter|medical|pregnan|obat|hamil|dose|dosage|dosis|pain|sakit|allerg|alergi|side effect|medication|disease|cure|child|nursing|symptom|safe|diabet|kidney|heart|blood|interact|breastfeed|\baman\b|efek samping|menyusui|anak|ginjal|jantung|darah|sembuh/.test(

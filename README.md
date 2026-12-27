@@ -160,3 +160,7 @@ Install dependencies with npm ci before starting Compose. The browser uses the b
 ## Brand, FAQ and testimonial review
 
 Link a product to a brand under AI Agent → Brand profiles. Set brand-wide rules in Sales playbooks. Under Product knowledge, add an Alias, FAQ or Testimonial with a page reference. Separate FAQ trigger phrases with commas. Reviewed FAQ text is served verbatim on a single unambiguous match. Missing approval or conflicting answers require staff review. Anonymous testimonial summaries also require explicit permission. Bloom does not send source videos or raw PDFs. Editing and publishing remain separate.
+
+## Escalation priorities
+
+Use AI Agent for shared triggers and CS business hours, or Product AI rules for product triggers. Enter local service days, timezone, opening and closing times and explicit holiday dates. Alerts are independent of working hours. The highest matching priority wins. Open, closed and urgent acknowledgments are drafts for a staff member to review and send. They do not count as replies until submitted. Maintain the holiday list manually. Test with `node --test tests/escalation.test.mjs`.

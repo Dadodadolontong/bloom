@@ -1197,6 +1197,7 @@ document.onsubmit = (e) => {
     const b = a.startsWith('product')
       ? readProduct(form)
       : Object.fromEntries(new FormData(form))
+    if (a === 'serviceHours') b.days = new FormData(form).getAll('daysOpen')
     if (a === 'brand') b.members = new FormData(form).getAll('members')
     if (a === 'importPages') {
       b.title = b.pdf.name
@@ -1297,8 +1298,9 @@ document.onsubmit = (e) => {
       )
       if (panel) {
         panel.open = true
-        panel.querySelectorAll(':scope > details')[a === 'rule' ? 1 : 0].open =
-          true
+        panel.querySelectorAll(':scope > details')[
+          a === 'escalation' ? 2 : a === 'rule' ? 1 : 0
+        ].open = true
         panel.scrollIntoView({ block: 'nearest' })
       }
     }
@@ -1351,6 +1353,8 @@ function policyPanel() {
       .join('') +
     '<button>Save instructions draft</button></form></details>' +
     brandPanel(d) +
+    hoursEditor(d.hours) +
+    escalationEditor('global') +
     guardPanel(d.guards) +
     playbooks(d.rules) +
     publication() +
@@ -1470,6 +1474,7 @@ function itemPolicy(p) {
     '</b>. Aturan umum tetap berlaku. Simpan setiap bagian, lalu uji dan terbitkan seluruh draf di AI Agent.</p>' +
     guardPanel(g || { review: 'no' }, p) +
     playbooks(rules, p) +
+    escalationEditor(p.id) +
     btn('Review draft in AI Agent', 'nav:AI Agent', 'link') +
     '</details>'
   )
@@ -1696,6 +1701,7 @@ let lastEvents = new Set()
 function showQueue(list) {
   const notice = document.querySelector('#cs-banner')
   if (!notice) return
+  list.sort(compareQueue)
   notice.innerHTML = list.length
     ? '<div class="cs-wait"><b>' +
       list.length +
@@ -1706,7 +1712,7 @@ function showQueue(list) {
           btn(
             h(x.name) +
               ' · ' +
-              h(x.kind) +
+              h((x.priority || 'normal').toUpperCase() + ' · ' + x.kind) +
               ' · ' +
               duration(Date.now() - x.assigned),
             'chat:' + x.id,
@@ -1725,10 +1731,13 @@ function showQueue(list) {
       Notification.permission === 'granted'
     ) {
       try {
-        const alertBox = new Notification('Bloom · ' + x.kind, {
-          body: 'A customer is waiting for staff.',
-          tag: x.id,
-        })
+        const alertBox = new Notification(
+          'Bloom · ' + (x.priority || 'normal') + ' · ' + x.kind,
+          {
+            body: 'A customer is waiting for staff.',
+            tag: x.id,
+          },
+        )
         alertBox.onclick = () => {
           window.focus()
           location.hash = 'chat=' + x.id
@@ -1757,7 +1766,7 @@ function performancePage() {
   const now = Date.now()
   const pending = s.customers
     .filter((c) => c.waiting)
-    .sort((a, b) => a.waiting.since - b.waiting.since)
+    .sort((a, b) => compareQueue(a.waiting, b.waiting))
   const records = s.customers
     .flatMap((c) =>
       c.chat
@@ -1819,7 +1828,7 @@ function performancePage() {
         const w = c.waiting
         return [
           h(c.name),
-          h(c.mode),
+          h(c.mode) + ' ' + pill(w.priority || 'normal'),
           w.count,
           duration(now - w.since),
           w.assigned ? duration(now - w.assigned) : '—',
@@ -2112,6 +2121,90 @@ function brandPanel(d) {
             )
             .join('') +
           '<button>Save brand draft</button></form></details>',
+      )
+      .join('') +
+    '</details>'
+  )
+}
+
+function compareQueue(a, b) {
+  const rank = { urgent: 2, high: 1, normal: 0 }
+  return (
+    (rank[b.priority] || 0) - (rank[a.priority] || 0) ||
+    (a.assigned || a.since) - (b.assigned || b.since)
+  )
+}
+function hoursEditor(cfg) {
+  const hours = cfg || {
+    zone: 'Asia/Jakarta',
+    days: [1, 2, 3, 4, 5, 6],
+    holidays: [],
+    start: '08:00',
+    end: '19:00',
+  }
+  return (
+    '<details><summary>CS business hours</summary><p>Jam layanan memengaruhi draf pengalihan untuk staf. Notifikasi tetap dikirim setiap saat. Masukkan tanggal libur secara manual.</p><form data-action="serviceHours">' +
+    field('Time zone', 'zone', hours.zone) +
+    '<div class="row">' +
+    ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab']
+      .map(
+        (day, i) =>
+          '<label><input type="checkbox" name="daysOpen" value="' +
+          i +
+          '" ' +
+          (hours.days.includes(i) ? 'checked' : '') +
+          '> ' +
+          day +
+          '</label>',
+      )
+      .join('') +
+    '</div>' +
+    field('Opening time', 'start', hours.start, 'time') +
+    field('Closing time', 'end', hours.end, 'time') +
+    '<label>Holidays · YYYY-MM-DD<textarea name="holidays">' +
+    h(hours.holidays.join('\n')) +
+    '</textarea></label>' +
+    ['open', 'closed', 'urgent']
+      .map(
+        (k) =>
+          '<label>Staff draft · ' +
+          k +
+          '<textarea required maxlength="500" name="' +
+          k +
+          '">' +
+          h(hours[k]) +
+          '</textarea></label>',
+      )
+      .join('') +
+    '<button>Save hours draft</button></form></details>'
+  )
+}
+function escalationEditor(scope) {
+  const rules = (s.policyDraft.escalations || []).filter(
+    (x) => x.scope === scope,
+  )
+  return (
+    '<details><summary>Escalation priorities (' +
+    rules.length +
+    ')</summary><p>Prioritas tertinggi berlaku. Masukkan frasa pemicu dipisahkan koma. Kasus mendesak muncul di atas antrean.</p>' +
+    [...rules, {}]
+      .map(
+        (r) =>
+          '<details><summary>' +
+          h(r.reason || 'Add escalation') +
+          '</summary><form data-action="escalation">' +
+          hiddenField('scope', scope) +
+          hiddenField('routeId', r.id) +
+          field('Reason for staff', 'reason', r.reason) +
+          '<label>Trigger phrases<textarea required name="phrases">' +
+          h(r.phrases) +
+          '</textarea></label><label>Priority' +
+          choices('priority', ['normal', 'high', 'urgent'], r.priority) +
+          '</label>' +
+          (r.id
+            ? '<label><input type="checkbox" name="remove"> Remove rule</label>'
+            : '') +
+          '<button>Save escalation draft</button></form></details>',
       )
       .join('') +
     '</details>'

@@ -1197,6 +1197,7 @@ document.onsubmit = (e) => {
     const b = a.startsWith('product')
       ? readProduct(form)
       : Object.fromEntries(new FormData(form))
+    if (a === 'brand') b.members = new FormData(form).getAll('members')
     if (a === 'importPages') {
       b.title = b.pdf.name
       b.pages = await extractPdf(b.pdf)
@@ -1349,6 +1350,7 @@ function policyPanel() {
       )
       .join('') +
     '<button>Save instructions draft</button></form></details>' +
+    brandPanel(d) +
     guardPanel(d.guards) +
     playbooks(d.rules) +
     publication() +
@@ -1521,10 +1523,16 @@ function playbooks(rules = [], product) {
   rules = rules.filter((r) =>
     product
       ? r.scope === product.id
-      : r.scope === 'global' || r.scope.startsWith('category/'),
+      : r.scope === 'global' ||
+        r.scope.startsWith('category/') ||
+        r.scope.startsWith('brand/'),
   )
   const scopes = new Map([
     ['global', 'Semua produk'],
+    ...(s.policyDraft.brands || []).map((b) => [
+      'brand/' + b.id,
+      'Brand · ' + b.name,
+    ]),
     ...s.products
       .filter((p) => p.category)
       .map((p) => ['category/' + p.category, 'Kategori · ' + p.category]),
@@ -1933,7 +1941,7 @@ function libraryPanel(p) {
       .join('') +
     (docs.length
       ? '<p>Hijau berarti nominal juga ada di katalog. Periksa kecocokan kemasan secara manual.</p>' +
-        [...facts, {}].map((f) => factForm(p, docs, f)).join('')
+        factGroups(p, docs, facts)
       : '') +
     '</details>'
   )
@@ -1958,6 +1966,11 @@ function factForm(p, docs, f) {
     (f.page || 1) +
     '"></label><label>Type' +
     choices('type', s.factTypes, f.type) +
+    '</label><label>FAQ / testimonial · frasa pencarian, pisahkan dengan koma<input name="triggers" maxlength="600" value="' +
+    h(f.triggers) +
+    '"></label><label><input type="checkbox" name="permission" ' +
+    (f.permission ? 'checked' : '') +
+    '> Testimoni anonim sudah diperiksa dan izin penggunaan sudah dikonfirmasi' +
     '</label><label>Selling unit' +
     choices(
       'unit',
@@ -2042,4 +2055,65 @@ async function readSource(doc) {
       .join('') +
     '</div>'
   dialog.showModal()
+}
+
+function factGroups(p, docs, facts) {
+  const groups = ['Product facts', 'FAQ', 'Testimonial']
+  return (
+    groups
+      .map((group, i) => {
+        const items = facts.filter((f) =>
+          i ? f.type === group : !groups.slice(1).includes(f.type),
+        )
+        return (
+          '<details ' +
+          (!i ? 'open' : '') +
+          '><summary>' +
+          group +
+          ' · ' +
+          items.length +
+          '</summary>' +
+          (i === 2
+            ? '<p>Ringkasan anonim tentang rasa dan kepraktisan saja. Jangan masukkan klaim kesehatan, nama, atau tautan video.</p>'
+            : '') +
+          items.map((f) => factForm(p, docs, f)).join('') +
+          '</details>'
+        )
+      })
+      .join('') + factForm(p, docs, {})
+  )
+}
+function brandPanel(d) {
+  return (
+    '<details><summary>Brand profiles</summary><p>Hubungkan produk ke satu merek. Atur gaya bicara dan panduan penjualan. Aturan keselamatan tetap berlaku.</p>' +
+    [...(d.brands || []), {}]
+      .map(
+        (b) =>
+          '<details><summary>' +
+          h(b.name || 'Add brand') +
+          '</summary><form data-action="brand">' +
+          hiddenField('brandId', b.id) +
+          field('Brand name', 'name', b.name) +
+          '<label>Brand voice<textarea required name="voice">' +
+          h(b.voice) +
+          '</textarea></label><label>Sales guidance<textarea required name="sales">' +
+          h(b.sales) +
+          '</textarea></label>' +
+          s.products
+            .map(
+              (p) =>
+                '<label><input type="checkbox" name="members" value="' +
+                h(p.id) +
+                '" ' +
+                (b.products?.includes(p.id) ? 'checked' : '') +
+                '> ' +
+                h(p.name) +
+                '</label>',
+            )
+            .join('') +
+          '<button>Save brand draft</button></form></details>',
+      )
+      .join('') +
+    '</details>'
+  )
 }

@@ -1,4 +1,10 @@
-import { factTypes, importPages, updateFact } from './knowledge.mjs'
+import {
+  saveBrand,
+  curatedReply,
+  factTypes,
+  importPages,
+  updateFact,
+} from './knowledge.mjs'
 import { teamStore } from './team.mjs'
 import { receive, escalate, complete, queueFor } from './responses.mjs'
 import {
@@ -261,6 +267,16 @@ async function evaluate(state, c, text) {
   if (!result.sensitive && !result.stop && !result.pause) {
     if (d.reason)
       return { human: true, sensitive: true, text: '', reason: d.reason }
+    if (
+      !result.cart &&
+      !result.checkout &&
+      !result.unavailable &&
+      !result.fixed &&
+      !/\b(order|beli|pesan|checkout|buy)\b/i.test(text)
+    ) {
+      const info = curatedReply(state, resolveCatalog(state, c, text), text)
+      if (info) return info
+    }
     if (d.clarify) return { fixed: true, text: d.clarify }
   }
   return result
@@ -440,6 +456,9 @@ async function action(b, user) {
   const c = s.customers.find((x) => x.id === b.id),
     o = s.orders.find((x) => x.id === b.order)
   switch (b.action) {
+    case 'brand':
+      saveBrand(s, b)
+      return
     case 'importPages':
       return importPages(s, b)
     case 'knowledgeFact':
@@ -596,8 +615,8 @@ async function action(b, user) {
       const text = c.chat.findLast((m) => m.role === 'customer')?.text
       if (!text) throw Error('No customer message yet')
       const check = await evaluate(s, c, text)
-      if (check.sensitive || check.fixed)
-        throw Error(check.reason || 'Human review required')
+      if (check.fixed) return check
+      if (check.sensitive) throw Error(check.reason || 'Human review required')
       return await draft(
         { ...s, decision: decision(s, c, text) },
         c,

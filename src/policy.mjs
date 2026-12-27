@@ -101,6 +101,7 @@ export function changeRule(s, b) {
     !r.intent ||
     ![
       'global',
+      ...(s.policyDraft.brands || []).map((b) => 'brand/' + b.id),
       ...s.products.flatMap((p) => [p.id, 'category/' + p.category]),
     ].includes(r.scope) ||
     ![
@@ -130,8 +131,10 @@ export function decision(s, c, text) {
   const t = text.toLowerCase()
   const { product: p } = resolveCatalog(s, c, text)
   const count = (p?.units || []).filter((u) => u.stock > 0 && priced(u)).length
+  const brand = s.policy?.brands?.find((x) => x.products.includes(p?.id))
   const scopes = [
     'global',
+    brand ? 'brand/' + brand.id : null,
     p?.category ? 'category/' + p.category : null,
     p?.id,
   ]
@@ -177,7 +180,10 @@ export function decision(s, c, text) {
       : conflict
         ? 'Conflicting playbooks'
         : '',
-    instructions: rules.map((r) => r.instructions).filter(Boolean),
+    instructions: [
+      brand && brand.name + ' — ' + brand.voice + ' ' + brand.sales,
+      ...rules.map((r) => r.instructions),
+    ].filter(Boolean),
     textOnly: rules.some((r) => r.effect === 'text only'),
     noComparison: rules.some((r) => r.effect === 'no comparison'),
     clarify: rules.findLast((r) => r.effect === 'clarify')?.fallback,
@@ -212,6 +218,7 @@ export function publish(s, version) {
     : s.policyDraft
   if (!next) throw Error('Unknown revision')
   const targets = new Set([
+    ...(next.brands || []).map((b) => 'brand/' + b.id),
     'global',
     ...s.products.flatMap((p) => [p.id, 'category/' + p.category]),
   ])

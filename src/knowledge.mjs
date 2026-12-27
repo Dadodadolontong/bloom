@@ -12,6 +12,9 @@ export const factTypes = [
   'Packaging',
   'Shipping weight',
   'Internal note',
+  'FAQ',
+  'Testimonial',
+  'Alias',
 ]
 export function item(s, id) {
   const p = s.products.find((x) => x.id === id)
@@ -89,7 +92,44 @@ export function updateFact(s, b, user) {
     throw Error('Unknown selling unit')
   if (type === 'Shipping weight' && (!unit || !/^[1-9]\d{0,6}$/.test(value)))
     throw Error('Choose a unit and enter whole grams')
+  const curated = ['FAQ', 'Testimonial'].includes(type)
+  const triggers = curated ? clean(b.triggers, 600) : ''
+  const permission = type === 'Testimonial' && b.permission === 'on'
+  if (
+    type === 'Testimonial' &&
+    status === 'approved' &&
+    (!permission ||
+      /sembuh|mengobati|penyakit|dokter|ustaz|ustad|obat|kanker|diabet|imun|khasiat|dijamin|cure|diagnos|doctor|\d/i.test(
+        value,
+      ))
+  )
+    throw Error(
+      'Only reviewed anonymous sensory or convenience summaries with permission are allowed',
+    )
+  if (
+    type === 'Alias' &&
+    status === 'approved' &&
+    s.products.some(
+      (x) =>
+        x.id !== p.id &&
+        [
+          x.name,
+          ...(x.aliases || '').split(','),
+          ...facts
+            .filter(
+              (f) =>
+                f.productId === x.id &&
+                f.type === 'Alias' &&
+                f.status === 'approved',
+            )
+            .map((f) => f.value),
+        ].some((t) => t.trim().toLowerCase() === value.toLowerCase()),
+    )
+  )
+    throw Error('Ambiguous product alias')
   const record = {
+    triggers,
+    permission,
     id: old?.id || randomUUID(),
     productId: p.id,
     ...source(s, b),
@@ -111,7 +151,13 @@ export function approvedText(state, p) {
     (x) =>
       x.productId === p.id &&
       x.status === 'approved' &&
-      !['Internal note', 'Shipping weight'].includes(x.type) &&
+      ![
+        'Internal note',
+        'Shipping weight',
+        'Testimonial',
+        'FAQ',
+        'Alias',
+      ].includes(x.type) &&
       (!x.unit || p.units.some((u) => u.id === x.unit)),
   )
   const description = facts.findLast((x) => x.type === 'Description' && !x.unit)
@@ -129,4 +175,64 @@ export function approvedText(state, p) {
           x.value,
       ),
   ].join('\n')
+}
+
+export function saveBrand(s, b) {
+  const brands = s.policyDraft.brands || []
+  const name = clean(b.name, 80),
+    voice = clean(b.voice),
+    sales = clean(b.sales)
+  if (/[{}]/.test(name + voice + sales))
+    throw Error('No template variables in brand instructions')
+  const products = [...new Set(b.members || [])]
+  for (const id of products) item(s, id)
+  if (b.brandId && !brands.some((x) => x.id === b.brandId))
+    throw Error('Unknown brand')
+  const others = brands.filter((x) => x.id !== b.brandId)
+  if (
+    others.some(
+      (x) =>
+        x.name.toLowerCase() === name.toLowerCase() ||
+        x.products.some((id) => products.includes(id)),
+    )
+  )
+    throw Error('Duplicate name or product already linked to a different brand')
+  s.policyDraft.brands = [
+    ...others,
+    { id: b.brandId || randomUUID(), name, voice, sales, products },
+  ]
+}
+export function curatedReply(s, match, text) {
+  const { product, invalid, selected } = match
+  if (!product || invalid) return
+  const q = text.toLowerCase()
+  const entries = (s.policy?.facts || []).filter(
+    (f) =>
+      f.productId === product.id &&
+      ['FAQ', 'Testimonial'].includes(f.type) &&
+      (!f.unit || selected.some((u) => u.id === f.unit)) &&
+      f.triggers
+        .split(/[,\n]/)
+        .some((t) => t.trim() && q.includes(t.trim().toLowerCase())),
+  )
+  if (!entries.length) return
+  const approved = entries.filter((x) => x.status === 'approved')
+  if (approved.length !== 1)
+    return {
+      human: true,
+      sensitive: true,
+      text: '',
+      reason: 'Check missing or ambiguous reviewed answer',
+    }
+  const f = approved[0]
+  return {
+    fixed: true,
+    text:
+      f.value +
+      (f.type === 'Testimonial'
+        ? ' Pengalaman setiap orang bisa berbeda.'
+        : ''),
+    source: f.type,
+    factId: f.id,
+  }
 }

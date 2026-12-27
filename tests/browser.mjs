@@ -329,13 +329,11 @@ try {
   await printable.setContent('<p>Example product facts Rp20.000</p>')
   const pdf = await printable.pdf()
   await printable.close()
-  await book
-    .locator('[name=pdf]')
-    .setInputFiles({
-      name: 'Example.pdf',
-      mimeType: 'application/pdf',
-      buffer: pdf,
-    })
+  await book.locator('[name=pdf]').setInputFiles({
+    name: 'Example.pdf',
+    mimeType: 'application/pdf',
+    buffer: pdf,
+  })
   await book.getByText('Import for review').click()
   await book.getByText('Read source').waitFor({ timeout: 10000 })
   await book.getByText('Read source').click()

@@ -458,7 +458,20 @@ export function resolveCatalog(s, c, text) {
   const includes = (x) =>
     normalize(x) && (' ' + t + ' ').includes(' ' + normalize(x) + ' ')
   const labels = (x) =>
-    [x.name || x.label, ...(x.aliases || '').split(',')]
+    [
+      x.name || x.label,
+      ...(x.aliases || '').split(','),
+      ...(x.units
+        ? (s.policy?.facts || [])
+            .filter(
+              (f) =>
+                f.productId === x.id &&
+                f.type === 'Alias' &&
+                f.status === 'approved',
+            )
+            .map((f) => f.value)
+        : []),
+    ]
       .map(normalize)
       .filter(Boolean)
   const named = s.products.filter((p) => labels(p).some(includes))

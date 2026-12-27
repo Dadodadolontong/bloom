@@ -1,3 +1,4 @@
+import { defaults, fields } from './policy.mjs'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
@@ -47,6 +48,8 @@ db.exec(
 migrateUnits(s)
 const keys = keyStore(db, e.ADMIN_PASSWORD)
 s.globalAutopilot ??= true
+s.policy ??= structuredClone(defaults)
+s.policyDraft ??= structuredClone(s.policy)
 s.agent ??= {
   provider: 'local',
   model: '',
@@ -359,6 +362,13 @@ async function action(b) {
       if (!demo) throw Error('Demo only')
       await incoming(c, b.text)
       break
+    case 'instructions':
+      s.policyDraft.instructions = fields(defaults.instructions, b)
+      return
+    case 'publish':
+      s.policy = structuredClone(s.policyDraft)
+      pending.clear()
+      return
     case 'agent':
       s.agent = configure(b, e, keys)
       pending.clear()

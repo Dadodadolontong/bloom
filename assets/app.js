@@ -802,7 +802,7 @@ function content() {
         '<p>Runs every minute while open on the server. Requires consent and Autopilot. At most one reminder per customer per day.</p>'
       )
     case 'AI Agent':
-      return agentScreen()
+      return policyPanel() + agentScreen()
     default:
       return (
         '<article class="stack"><div class="row"><h2>Global Autopilot</h2><button type="button" role="switch" aria-label="Global Autopilot" aria-checked="' +
@@ -1220,3 +1220,29 @@ setInterval(() => {
   )
     perform(refresh)
 }, 8000)
+
+function policyPanel() {
+  const d = s.policyDraft
+  if (!d) return ''
+  return (
+    '<article><h2>Agent configuration</h2><p>Save each section as a draft. Publish to apply all saved changes.</p><details><summary>Identity and instructions</summary><form data-action="instructions">' +
+    Object.entries(d.instructions)
+      .map(
+        ([k, v]) =>
+          '<label>' +
+          h(k.replace(/([A-Z])/g, ' $1')) +
+          '<textarea maxlength="3000" name="' +
+          h(k) +
+          '">' +
+          h(v) +
+          '</textarea></label>',
+      )
+      .join('') +
+    '<button>Save instructions draft</button></form></details>' +
+    publication() +
+    '</article>'
+  )
+}
+function publication() {
+  return '<form data-action="publish"><button>Publish saved draft</button></form>'
+}

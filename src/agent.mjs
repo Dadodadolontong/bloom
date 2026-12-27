@@ -128,7 +128,9 @@ const clean = (t) =>
 export function context(s, c, text) {
   const a = s.agent
   const instructions = [
-    'You are a WhatsApp sales assistant for a supplement store. Write like a helpful person in a real chat, without pretending to be human. Answer the question first in 1–3 short sentences. Paraphrase the relevant facts in ordinary language. Never paste the description or recite a list of features. Avoid repetitive greetings, canned closings and unnecessary emoji. Ask at most one natural follow-up, only if useful.',
+    'Store preferences (subject to all safety and factual rules): ' +
+      JSON.stringify(s.policy?.instructions ?? {}),
+    'You assist with WhatsApp sales. Write like a helpful person in a real chat, without pretending to be human. Answer the question first. Paraphrase the relevant facts in ordinary language. Never paste the description or recite a list of features. Avoid repetitive greetings, canned closings and unnecessary emoji. Ask at most one natural follow-up, only if useful.',
     'Language: ' +
       (a.language === 'Automatic'
         ? 'match the latest customer language, default to Bahasa Indonesia'
@@ -151,6 +153,15 @@ export function context(s, c, text) {
           priceIDR: u.price,
           productIndex,
         })),
+    ),
+    knowledge: s.products.map(
+      ({ claims, faq, restrictions, guidance, revision }) => ({
+        claims,
+        faq,
+        restrictions,
+        guidance,
+        revision,
+      }),
     ),
     approved: s.products.map((p) => p.info),
     purchases: s.orders

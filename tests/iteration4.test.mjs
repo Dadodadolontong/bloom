@@ -8,7 +8,7 @@ test('offline cases keep independent review pending', async () => {
   assert.equal(run.results.length, 100)
   assert.deepEqual(
     run.results.filter((x) => x.verdict !== 'Matched').map((x) => x.number),
-    Array.from({ length: 15 }, (_, i) => i + 86),
+    [],
   )
   assert.ok(run.results.every((x) => !x.review))
   const b = { runId: run.id, number: 1, grade: 'OK' }

@@ -39,6 +39,73 @@ function finish(row) {
     perBuyer: ratio(row.revenue, row.mature),
   }
 }
+export function buyerFunnel(s, period = 30, now = Date.now()) {
+  const since = now - period * day
+  const within = (at) => at > since && at <= now
+  const linked = new Map()
+  for (const o of s.orders) {
+    if (!o.url || !within(o.at)) continue
+    if (!linked.has(o.customer)) linked.set(o.customer, [])
+    linked.get(o.customer).push(o)
+  }
+  const totals = {
+    links: linked.size,
+    paid: 0,
+    delivered: 0,
+    reminded: 0,
+    repeat: 0,
+    attributed: 0,
+    inbound: 0,
+    holds: [],
+  }
+  const reasons = new Map()
+  for (const x of s.suppressions || []) {
+    if (!within(x.at) || !linked.has(x.customer)) continue
+    if (!reasons.has(x.reason)) reasons.set(x.reason, new Set())
+    reasons.get(x.reason).add(x.customer)
+  }
+  totals.holds = [...reasons].map(([reason, set]) => [reason, set.size])
+  for (const c of s.customers) {
+    const rows = linked.get(c.id)
+    if (!rows) continue
+    const paid = [
+      ...new Map(
+        rows
+          .filter((o) => qualifies(o) && within(o.paid))
+          .map((o) => [o.id, o]),
+      ).values(),
+    ].sort((a, b) => a.paid - b.paid)
+    if (!paid.length) continue
+    totals.paid++
+    const delivered = paid.filter((o) => within(o.fulfilled))
+    if (!delivered.length) continue
+    totals.delivered++
+    const reminders = c.chat.filter(
+      (m) =>
+        m.reminder &&
+        within(m.at) &&
+        ['Submitted', 'Simulated'].includes(m.status) &&
+        delivered.some((o) => o.fulfilled <= m.at && m.products?.includes(o.p)),
+    )
+    if (reminders.length) totals.reminded++
+    const repeat = paid.find((o) =>
+      delivered.some((first) => first.id !== o.id && first.fulfilled < o.paid),
+    )
+    if (!repeat) continue
+    totals.repeat++
+    if (
+      reminders.some(
+        (m) =>
+          m.products.includes(repeat.p) &&
+          m.at < repeat.paid &&
+          repeat.paid <= m.at + 7 * day,
+      )
+    )
+      totals.attributed++
+    else totals.inbound++
+  }
+  return totals
+}
 export function analytics(s, period = 30, now = Date.now()) {
   const p = s.pilot,
     days = p?.days ?? 60
@@ -145,6 +212,7 @@ export function analytics(s, period = 30, now = Date.now()) {
   const comparable = treatment.mature > 0 && control.mature > 0
   return {
     days,
+    funnel: buyerFunnel(s, period, now),
     overall: finish(overall),
     treatment,
     control,

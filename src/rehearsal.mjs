@@ -101,6 +101,12 @@ function tick(s, end) {
       for (const x of preview(s, c, s.now).filter(
         (x) => x.at <= s.now && x.reason,
       )) {
+        if (c.hold !== x.reason)
+          (s.suppressions ??= []).push({
+            reason: x.reason,
+            customer: c.id,
+            at: s.now,
+          })
         if (c.hold !== x.reason) log(s, c.name + ' · held · ' + x.reason)
         c.hold = x.reason
       }

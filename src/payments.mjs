@@ -76,7 +76,11 @@ export function reconcile(s, o, b, actor = 'Gateway', now = Date.now(), draw) {
     if (amount === balance(o)) {
       if (
         (!o.fulfilled &&
-          !o.shipment?.events.some((x) => x.status === 'Shipped')) ||
+          (!o.shipment ||
+            o.shipment.events.findLastIndex((x) => x.status === 'Shipped') <=
+              o.shipment.events.findLastIndex(
+                (x) => x.status === 'Replacement',
+              ))) ||
         b.restock === true
       ) {
         stock(s, o, o.q)

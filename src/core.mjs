@@ -164,6 +164,7 @@ export function order(s, c, p, q, unitId) {
     at: Date.now(),
     sent: [],
   }
+  if (s.demo) o.address = 'Demo Lane ' + (s.orders.length + 1) + ', Sample City'
   s.orders.unshift(o)
   return o
 }
@@ -174,6 +175,8 @@ export function pay(s, o, time = Date.now()) {
 export function shipmentOptions(o) {
   if (!qualifies(o)) return []
   switch (o.shipment?.status) {
+    case 'Replacement':
+      return ['Packed']
     case undefined:
       return o.fulfilled ? [] : ['Packed']
     case 'Packed':
@@ -260,6 +263,8 @@ export function schedules(s, c, now = Date.now()) {
   return [...groups.values()]
     .map((list) => {
       const latest = list.reduce((a, b) => (b.at > a.at ? b : a))
+      if (latest.skipCycle) return null
+      list = list.filter((x) => !x.skipCycle)
       const shipped = list
         .filter((o) => o.paid && o.fulfilled)
         .sort(
@@ -286,7 +291,9 @@ export function schedules(s, c, now = Date.now()) {
         )?.[0] ?? -1
       const stock = Boolean(sellingUnit(s.products[o.p], o.unitId)?.stock)
       const shipmentHold = list.some(
-        (item) => item.shipment && item.shipment.status !== 'Delivered',
+        (item) =>
+          item.shipment &&
+          !['Delivered', 'Closed'].includes(item.shipment.status),
       )
       const ready =
         !shipmentHold &&
@@ -296,6 +303,7 @@ export function schedules(s, c, now = Date.now()) {
         !blocked(s, c, now)
       return { o, date, contact, kind, ready, stock, shipmentHold }
     })
+    .filter(Boolean)
     .sort((a, b) => (a.contact ?? Infinity) - (b.contact ?? Infinity))
 }
 
@@ -403,6 +411,50 @@ export async function reply(s, c, text) {
           : 'Pelanggan meminta berbicara dengan staf.',
       text: 'I’ll pass this to our team.',
     }
+  if (/\b(return|exchange|retur|tukar barang)\b/.test(t))
+    return {
+      human: true,
+      sensitive: true,
+      protectedReview: true,
+      reason: 'Return or exchange request',
+      text: 'Our team will review the return or exchange.',
+    }
+  if (
+    /\b(track|tracking|resi|status pengiriman|paket|lacak|order status|delivery status|where is my order|sim-[a-z0-9-]+)\b/.test(
+      t,
+    ) &&
+    (!/\bpaket\b/.test(t) ||
+      /\b(lacak|dimana|di mana|resi|pengiriman|status|tracking)\b/.test(t))
+  ) {
+    if (s.demo === false)
+      return {
+        human: true,
+        sensitive: true,
+        reason: 'Check delivery status with staff',
+        text: 'Our team will check the delivery status.',
+      }
+    const own = s.orders.filter((o) => o.customer === c.id && o.shipment)
+    const ref = t.match(/\bsim-[a-z0-9-]+/)?.[0]
+    const matches = ref
+      ? own.filter((o) => o.shipment.tracking.toLowerCase() === ref)
+      : own
+    const indo = /resi|pengiriman|paket|lacak/.test(t)
+    if (matches.length !== 1)
+      return {
+        fixed: true,
+        clearCart: true,
+        text: indo
+          ? 'Mohon konfirmasi nomor resi paket Anda.'
+          : 'Please confirm your tracking number.',
+      }
+    const ship = matches[0].shipment
+    return {
+      fixed: true,
+      clearCart: true,
+      text:
+        (indo ? 'Resi ' : 'Tracking ') + ship.tracking + ' · ' + ship.status,
+    }
+  }
   if (/later|snooze|nanti/.test(t))
     return { pause: true, text: 'Reminders paused for 7 days.' }
   const needsReview = (g) =>

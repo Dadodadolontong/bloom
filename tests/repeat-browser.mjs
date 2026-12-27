@@ -116,6 +116,60 @@ export async function rehearse(browser) {
     await purchase('BUY Sample Mini')
     assert.equal((await state()).orders[0].total, 30000)
     await page.goto(origin)
+    await click('Orders')
+    const ids = (await state()).orders
+      .filter((o) => o.customer === id)
+      .map((o) => o.id)
+    const control = (cmd, key) =>
+      page.locator('[data-do="' + cmd + ':' + key + '"]')
+    await control('addressDialog', ids[0]).click()
+    await page.locator('dialog [name=address]').fill('Synthetic Lane 17')
+    await click('Continue')
+    await page.getByText(/Ship to · Synthetic Lane 17/).waitFor()
+    for (const [i, resolution] of ['Replace', 'Refund', 'Close'].entries()) {
+      const key = ids[i]
+      const ship = async (status) =>
+        page
+          .locator('[data-do^="shipment:' + key + ':' + status + ':"]')
+          .click()
+      if (i !== 2) {
+        await ship('Packed')
+        await ship('Shipped')
+      }
+      await ship('Returned')
+      await control('returnDialog', key).click()
+      await page.locator('dialog [name=resolution]').selectOption(resolution)
+      await page.locator('dialog [name=reason]').fill('Synthetic return')
+      if (i === 2)
+        await page.locator('dialog [name=decision]').selectOption('Skip')
+      await click('Continue')
+      await control('returnDialog', key).waitFor({ state: 'detached' })
+      if (i === 0) {
+        await ship('Packed')
+        await ship('Shipped')
+        await ship('Delivered')
+        await page
+          .locator('summary')
+          .filter({ hasText: new RegExp(key + '-R.*Delivered') })
+          .waitFor()
+      }
+      const updated = (await state()).orders.find((o) => o.id === key)
+      assert.equal(
+        updated.shipment.status,
+        ['Delivered', 'Refunded', 'Closed'][i],
+      )
+    }
+    await action('add', { phone: '620000000002', name: 'Other buyer' })
+    const other = (await state()).customers.find(
+      (c) => c.name === 'Other buyer',
+    )
+    await action('mode', { id: other.id, mode: 'Autopilot' })
+    await action('simulate', { id: other.id, text: 'Tracking SIM-' + ids[0] })
+    const answer = (await state()).customers
+      .find((c) => c.id === other.id)
+      .chat.at(-1).text
+    assert.match(answer, /confirm your tracking/)
+    assert.ok(!answer.includes(ids[0]))
     await click('Rehearsal')
     await click('Controlled pilot')
     await page.getByText(/4 synthetic buyers/).waitFor()
@@ -150,6 +204,7 @@ export async function rehearse(browser) {
     const treatment = page.locator('tr').filter({ hasText: 'Treatment' }).last()
     await treatment.getByText('50%', { exact: true }).waitFor()
     await treatment.getByText('Rp60.000', { exact: true }).waitFor()
+    await page.getByText(/1 within seven days of a matching reminder/).waitFor()
     await step('reproduce')
     await step('refund')
     await treatment.getByText('0%', { exact: true }).waitFor()

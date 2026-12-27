@@ -303,6 +303,35 @@ let reportOpen = false
 const percent = (n) => (n === null ? '—' : (100 * n).toFixed(1) + '%')
 const amount = (n) => (n === null ? '—' : money(Math.round(n)))
 const conversion = (n, d) => (d ? percent(n / d) + ' · ' + n + ' / ' + d : '—')
+function buyerStages(f, days) {
+  return (
+    '<article class="stack"><h2>Buyer funnel · ' +
+    days +
+    ' days</h2><p>Distinct buyers with checkout links created in this period. Paid and delivered stages exclude cancelled and fully refunded orders. Repeats can happen without reminders.</p>' +
+    table(
+      ['Stage', 'Buyers', 'Did not progress'],
+      [
+        ['Checkout', f.links, f.links - f.paid],
+        ['Paid', f.paid, f.paid - f.delivered],
+        ['Delivered', f.delivered, f.delivered - f.repeat],
+        ['Received a reminder after delivery', f.reminded, '—'],
+        ['Paid again after delivery', f.repeat, '—'],
+      ],
+    ) +
+    '<p>First repeat per buyer · ' +
+    f.attributed +
+    ' within seven days of a matching reminder · ' +
+    f.inbound +
+    ' without attribution, including inbound orders.</p>' +
+    (f.holds.length
+      ? table(
+          ['Reminder held', 'Distinct buyers'],
+          f.holds.map(([reason, n]) => [h(reason), n]),
+        )
+      : '') +
+    '</article>'
+  )
+}
 function pilotReport() {
   const r = analytics(s, period),
     p = s.pilot
@@ -369,6 +398,7 @@ function pilotReport() {
       ]),
     ) +
     '<p>Cancelled and fully refunded orders are excluded. Buyers whose original pilot purchase no longer qualifies stay assigned and are excluded from the comparison. A dash means there is no eligible denominator. Differences are descriptive.</p></article>' +
+    buyerStages(r.funnel, period) +
     '<article class="stack"><div class="row"><h2>Reminder experiment</h2>' +
     pill(
       !p ? 'Not started' : p.closed ? 'Enrollment closed' : 'Enrolling',
@@ -780,7 +810,7 @@ function inbox() {
     '</div><form data-action="send" class="row"><textarea class="grow" name="text" placeholder="Write a reply" required>' +
     h(c.draft) +
     '</textarea><button class="primary">Send</button></form>' +
-    (s.demo
+    (s.demo && s.user.role === 'admin'
       ? '<hr><form data-action="simulate" class="row"><input class="grow" name="text" required placeholder="Simulate a customer message, e.g. Reorder"><button>Simulate inbound</button></form>'
       : '') +
     '</article></div>'
@@ -904,6 +934,17 @@ function shipmentHistory(o) {
               h(new Date(x.at).toLocaleString()) +
               ' · ' +
               h(x.status) +
+              (x.resolution
+                ? ' · ' +
+                  h(
+                    [x.tracking, x.actor, x.reason, x.decision]
+                      .filter(Boolean)
+                      .join(' · '),
+                  ) +
+                  ' · Restocked ' +
+                  x.restocked +
+                  (x.reserved ? ' · Reserved ' + x.reserved : '')
+                : '') +
               '</p>',
           )
           .join('') +
@@ -968,7 +1009,37 @@ function orderControls(o) {
         )
         .join('')
     else if (!o.fulfilled) actions += btn('Mark fulfilled', 'fulfill:' + o.id)
-    if (admin) actions += btn('Record refund', 'refund:' + o.id, 'link')
+    if (admin && s.demo && o.shipment?.status === 'Returned')
+      actions += btn('Resolve return', 'returnDialog:' + o.id, 'primary')
+    else if (admin) actions += btn('Record refund', 'refund:' + o.id, 'link')
+  }
+  if (s.demo && o.address) {
+    actions +=
+      '<details><summary>Ship to · ' +
+      h(o.address) +
+      '</summary>' +
+      (o.addressLog || [])
+        .map(
+          (x) =>
+            '<p>' +
+            h(new Date(x.at).toLocaleString()) +
+            ' · ' +
+            h(x.actor) +
+            ' · ' +
+            h(x.before) +
+            ' → ' +
+            h(x.after) +
+            '</p>',
+        )
+        .join('') +
+      '</details>'
+    if (
+      !o.cancelled &&
+      !o.refunded &&
+      !o.fulfilled &&
+      !o.shipment?.events.some((x) => x.status === 'Shipped')
+    )
+      actions += btn('Correct address', 'addressDialog:' + o.id, 'link')
   }
   return shipmentHistory(o) + actions + audit
 }
@@ -1457,6 +1528,7 @@ function rehearsalPage() {
         )
       : '') +
     '</article>' +
+    buyerStages(report.funnel, 90) +
     '<article><div class="row"><h2>Activity log</h2>' +
     (events.length ? button('Save for review', 'capture', 'push') : '') +
     button('Replay steps', 'reproduce', 'push') +
@@ -1613,7 +1685,7 @@ function render() {
     ) +
     '</span>' +
     btn(icon(9) + 'New customer', 'add', 'primary') +
-    (!s.demo ? btn('Sign out', 'logout', 'link') : '') +
+    (s.signInRequired ? btn('Sign out', 'logout', 'link') : '') +
     '</header><section><div id="cs-banner" aria-live="polite"></div><div class="row" style="margin-bottom:20px"><div><h1>' +
     page +
     '</h1>' +
@@ -1955,6 +2027,46 @@ document.onclick = (e) => {
       )
     )
       return
+    if (a === 'addressDialog' || a === 'returnDialog') {
+      const o = s.orders.find((x) => x.id === v)
+      const key = hiddenField('order', v)
+      if (a === 'addressDialog')
+        return modal(
+          'Demo shipping address',
+          key +
+            hiddenField('version', o.addressLog?.length ?? 0) +
+            field('Synthetic address', 'address', o.address),
+          'address',
+        )
+      return modal(
+        'Resolve return',
+        key +
+          hiddenField('version', o.shipment.events.length) +
+          '<p>' +
+          h(orderName(o)) +
+          ' · ' +
+          money(balance(o)) +
+          ' outstanding. Staff must release the handoff separately.</p><label>Resolution' +
+          choices('resolution', [
+            ['', 'Choose a resolution'],
+            ['Refund', 'Refund remaining balance'],
+            ['Replace', 'Send replacement'],
+            ['Close', 'Close without refund'],
+          ]) +
+          '</label>' +
+          field('Reason', 'reason') +
+          '<label>Reminder if closing without refund' +
+          choices('decision', [
+            ['', 'Choose if closing'],
+            ['Skip', 'Skip this cycle'],
+            ...(o.fulfilled
+              ? [['Resume', 'Resume original delivery schedule']]
+              : []),
+          ]) +
+          '</label><label><input type="checkbox" name="restock"> Return all units to sellable stock</label>',
+        'resolveReturn',
+      )
+    }
     if (a === 'verify' || a === 'refund') {
       const o = s.orders.find((x) => x.id === v)
       return modal(

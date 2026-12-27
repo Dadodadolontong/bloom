@@ -249,7 +249,7 @@ Use the standalone demo with synthetic buyers. In checkout try Decline then Simu
 
 ### Dummy logistics
 
-In demo Orders choose Simulate Packed → Shipped → Delivered. Orders and Inbox show the SIM tracking history. Failed and Returned lock the conversation for staff. For a failed attempt choose Retry → Shipped before delivery. Review and release the handoff separately. A return holds replenishment until the order is fully refunded. Record physical restocking explicitly for shipped goods. Delivery is the demo fulfillment milestone. Live manual fulfillment is unchanged. Run `node --test tests/automation.test.mjs`.
+In demo Orders choose Simulate Packed → Shipped → Delivered. Orders and Inbox show the SIM tracking history. Failed and Returned lock the conversation for staff. For a failed attempt choose Retry → Shipped before delivery. Review and release the handoff separately. A return holds replenishment until staff resolve it. Record physical restocking explicitly for shipped goods. Delivery is the demo fulfillment milestone. Live manual fulfillment is unchanged. Run `node --test tests/automation.test.mjs`.
 
 ### Repeat purchase rehearsal
 
@@ -264,7 +264,7 @@ Future adapters should map checkout ID, unit, quantity, price, IDR total and dea
 
 ### Iteration 4 sales review
 
-In demo Evaluation choose Run 100 sales cases as admin. The fixed Sample catalog runs offline. Cases 1–85 cover sales, knowledge, escalation and consent. The remaining 15 cover logistics. Automated matches never grant CS approval. For independent grading, start the demo with ADMIN_PASSWORD configured, create a CS account in Settings and sign in as that reviewer. Review every output in one run. The target is 90 OK out of 100 with zero SALAH. Older custom runs retain their first-30 indicator. Reruns preserve earlier results. Run `node --test tests/iteration4.test.mjs` for price and review checks.
+In demo Evaluation choose Run 100 sales cases as admin. The fixed Sample catalog runs offline. Cases 1–85 cover sales, knowledge, escalation and consent. The remaining 15 cover tracking, returns and exchanges. The offline v2 run includes paid reorders, pack switches and changed prices. Automated matches never grant CS approval. For independent grading, start the demo with ADMIN_PASSWORD configured, create a CS account in Settings and sign in as that reviewer. Review every output in one run. The target is 90 OK out of 100 with zero SALAH. Older custom runs retain their first-30 indicator. Reruns preserve earlier results. Run `node --test tests/iteration4.test.mjs` for price and review checks.
 
 ### Rehearsal workspace
 
@@ -276,3 +276,17 @@ In the standalone demo, open Rehearsal. Choose Repeat sale, Delivery retry or Co
 4. Save for review sends a copy to local Evaluation. Reset scenario clears only this staff account's selected scenario after confirmation. In Delivery retry, advance past the supervisor alert, retry and explicitly release the conversation.
 
 Run `node --test tests/rehearsal-clock.test.mjs` and `npm run browser` for the clock and same-cohort walkthrough.
+
+### Delivery support and return decisions
+
+New demo orders receive a synthetic address snapshot. In Orders choose Correct address before dispatch. Expand Ship to for the change history. In Inbox simulate “Cek resi” or “Track parcel” in Autopilot. With several shipments, provide the SIM reference. The reply uses the current buyer's records only. Live tracking requests go to staff while logistics integration is pending.
+
+Simulate Returned on a shipped or delivered order. An admin can choose Resolve return and enter a reason. Select restocking only when all returned units are sellable. Resolving a return does not release the conversation lock.
+
+- Refund records the remaining balance once.
+- Replace reserves stock for a new shipment on the same paid order. Simulate Packed → Shipped → Delivered for the replacement to start its new cycle.
+- Close without refund requires a reminder decision. Skip removes this cycle. Resume uses the existing confirmed delivery if one exists.
+
+Dashboard → Pilot report shows the buyer funnel for the selected period. Rehearsal shows the same calculation for its own trailing 90 simulated days. Each stage counts distinct buyers with links created in that period. Paid orders and fulfillment dates must also be in the window. Cancelled and fully refunded orders do not qualify for payment or delivery. Drop-offs compare checkout to payment, payment to delivery and delivery to another paid order. Reminder recipients are a separate branch. A buyer's first repeat following delivery is attributed if it follows a matching product reminder within seven days. The remainder includes inbound orders and control buyers. Holds count distinct buyers per recorded reason. These period counts differ from the mature pilot cohort and do not establish causal lift.
+
+Run `node --test tests/returns.test.mjs tests/iteration4.test.mjs tests/rehearsal-clock.test.mjs` for the focused checks. The browser suites exercise all three return decisions, tracking isolation, review permissions and replay.

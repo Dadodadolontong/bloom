@@ -1,5 +1,6 @@
 import * as recovery from './recovery.mjs'
 import { assessResolution, staffSummary } from './agent.mjs'
+import { correctAddress, resolveReturn } from './returns.mjs'
 import { rehearse } from './rehearsal.mjs'
 import { benchmark } from './benchmark.mjs'
 import { saveSuite, createRun, executeRun, score } from './evaluation.mjs'
@@ -685,6 +686,8 @@ function audit(user, b, status) {
       'toggle',
       'verify',
       'refund',
+      'address',
+      'resolveReturn',
       'shipment',
       'fulfill',
       'replace',
@@ -736,6 +739,7 @@ async function action(b, user) {
       'checkout',
       'suggest',
       'add',
+      'address',
       'shipment',
       'fulfill',
       'schedule',
@@ -956,6 +960,10 @@ async function action(b, user) {
       break
     case 'verify':
     case 'refund':
+      if (b.action === 'refund' && demo && o?.shipment?.status === 'Returned')
+        throw Error('Resolve the return first')
+      if (b.restock === 'on' && o?.restocked && !o.refunded)
+        throw Error('Already restocked')
       reconcile(
         s,
         o,
@@ -1117,6 +1125,10 @@ async function action(b, user) {
         user,
       )
       break
+    case 'address':
+      return correctAddress(s, o, b, user.username)
+    case 'resolveReturn':
+      return resolveReturn(s, o, b, user.username)
     case 'shipment': {
       if (simulateShipment(s, o, b.status, b.version)) {
         const buyer = s.customers.find((x) => x.id === o.customer)
@@ -1393,6 +1405,7 @@ createServer(async (req, res) => {
               ? s
               : {
                   demo: s.demo,
+                  enabled: s.enabled,
                   inactiveDays: s.inactiveDays,
                   customers: s.customers,
                   orders: s.orders,
@@ -1423,6 +1436,7 @@ createServer(async (req, res) => {
             suites: undefined,
             factHistory: undefined,
             factTypes,
+            signInRequired: !!e.ADMIN_PASSWORD,
             user,
             recoveryStats: recovery.metrics(s),
             recoveryStatus: Object.fromEntries(

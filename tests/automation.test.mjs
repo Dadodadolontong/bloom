@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  simulateShipment,
+  schedules,
   seed,
   customer,
   order,
@@ -222,4 +224,38 @@ test('demo declines retry safely and closed links hold late payments', () => {
   }
   s.demo = false
   assert.throws(() => run('pay'), /Demo only/)
+})
+
+test('shipment retries preserve one delivery and returns hold reminders without refunding', () => {
+  const { s, c, o, unit, payment } = fixture(false)
+  const step = (status, version) =>
+    simulateShipment(s, o, status, version, start + version + 1)
+  assert.throws(() => step('Packed', 0))
+  reconcile(s, o, payment, 'Gateway', start)
+  step('Packed', 0)
+  step('Shipped', 1)
+  assert.equal(step('Failed', 2), true)
+  assert.throws(() => step('Failed', 2))
+  assert.ok(!o.fulfilled)
+  step('Retry', 3)
+  step('Shipped', 4)
+  assert.throws(() => step('Delivered', 2))
+  step('Delivered', 5)
+  assert.throws(() => step('Delivered', 5))
+  assert.equal(o.fulfilled, start + 6)
+  assert.equal(schedules(s, c)[0].date, o.fulfilled + o.days * day)
+  assert.equal(step('Returned', 6), true)
+  assert.ok(!o.refunded)
+  assert.equal(schedules(s, c)[0].shipmentHold, true)
+  assert.deepEqual(reminderBatch(s, c, start + 90 * day), [])
+  const stock = unit.stock
+  reconcile(s, o, {
+    ...payment,
+    status: 'refund',
+    amount: o.total,
+    reference: 'r',
+  })
+  assert.equal(unit.stock, stock)
+  s.demo = false
+  assert.throws(() => step('Packed', 0), /Demo only/)
 })

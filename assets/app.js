@@ -9,6 +9,7 @@ import {
   reminderBatch,
   reminderText,
   purchaseProfile,
+  shipmentOptions,
   qualifies,
   day,
   orderName,
@@ -688,6 +689,10 @@ function inbox() {
             : 'Local auto-replies enabled.') +
     '</p>' +
     recoveryPanel(c) +
+    s.orders
+      .filter((x) => x.customer === c.id && x.shipment)
+      .map(shipmentHistory)
+      .join('') +
     '<p>' +
     (s.products.some((p) => p.units.some((u) => u.stock > 0))
       ? ''
@@ -883,6 +888,27 @@ function automationPage() {
     '</article>'
   )
 }
+function shipmentHistory(o) {
+  const ship = o.shipment
+  return ship
+    ? '<details><summary>' +
+        h(ship.tracking) +
+        ' · ' +
+        h(ship.status) +
+        '</summary>' +
+        ship.events
+          .map(
+            (x) =>
+              '<p>' +
+              h(new Date(x.at).toLocaleString()) +
+              ' · ' +
+              h(x.status) +
+              '</p>',
+          )
+          .join('') +
+        '</details>'
+    : ''
+}
 function orderControls(o) {
   const admin = s.user.role === 'admin'
   const audit = o.audit?.length
@@ -926,10 +952,24 @@ function orderControls(o) {
   if (admin && o.cancelled && !o.review && !o.replacedBy)
     actions += btn('Replace link', 'replace:' + o.id, 'link')
   if (qualifies(o)) {
-    if (!o.fulfilled) actions += btn('Mark fulfilled', 'fulfill:' + o.id)
+    if (s.demo)
+      actions += shipmentOptions(o)
+        .map((status) =>
+          btn(
+            'Simulate ' + status,
+            'shipment:' +
+              o.id +
+              ':' +
+              status +
+              ':' +
+              (o.shipment?.events.length ?? 0),
+          ),
+        )
+        .join('')
+    else if (!o.fulfilled) actions += btn('Mark fulfilled', 'fulfill:' + o.id)
     if (admin) actions += btn('Record refund', 'refund:' + o.id, 'link')
   }
-  return actions + audit
+  return shipmentHistory(o) + actions + audit
 }
 function carts() {
   const rows = s.customers
@@ -1621,7 +1661,7 @@ document.onclick = (e) => {
   const cmd = e.target.closest('button')?.dataset.do
   if (!cmd) return
   perform(async () => {
-    const [a, v] = cmd.split(':')
+    const [a, v, status, version] = cmd.split(':')
     if (a === 'pilotReport') {
       reportOpen = !reportOpen
       return render()
@@ -1798,7 +1838,8 @@ document.onclick = (e) => {
           field('Transaction reference', 'reference', o.review || '') +
           (a === 'refund'
             ? field('Refund amount (IDR)', 'amount', balance(o), 'number') +
-              (o.fulfilled
+              (o.fulfilled ||
+              o.shipment?.events.some((x) => x.status === 'Shipped')
                 ? '<label><input type="checkbox" name="restock"> Restock all returned units on full refund</label>'
                 : '<p>A full refund releases unshipped inventory.</p>')
             : ''),
@@ -1830,7 +1871,14 @@ document.onclick = (e) => {
       id = v
     } else if (a === 'gateway') await api('public', { id, event: v })
     else {
-      await action({ action: a, mode: v, order: v, k: Number(v) })
+      await action({
+        action: a,
+        mode: v,
+        order: v,
+        k: Number(v),
+        status,
+        version: Number(version),
+      })
       dialog.close()
     }
     await refresh()

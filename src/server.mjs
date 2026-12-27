@@ -63,6 +63,7 @@ import {
   orderName,
   customer,
   order,
+  simulateShipment,
   fulfill,
   preview,
   reminderBatch,
@@ -680,6 +681,7 @@ function audit(user, b, status) {
       'toggle',
       'verify',
       'refund',
+      'shipment',
       'fulfill',
       'replace',
       'cancel',
@@ -730,6 +732,7 @@ async function action(b, user) {
       'checkout',
       'suggest',
       'add',
+      'shipment',
       'fulfill',
       'schedule',
       'gradeCase',
@@ -1070,7 +1073,23 @@ async function action(b, user) {
         user,
       )
       break
+    case 'shipment': {
+      if (simulateShipment(s, o, b.status, b.version)) {
+        const buyer = s.customers.find((x) => x.id === o.customer)
+        handoff(
+          buyer,
+          'Shipment ' +
+            o.shipment.tracking +
+            ' · ' +
+            b.status +
+            ' · review required',
+        )
+        buyer.recovery.lock = true
+      }
+      break
+    }
     case 'fulfill':
+      if (demo) throw Error('Use simulated delivery')
       fulfill(o)
       break
     case 'cancel':

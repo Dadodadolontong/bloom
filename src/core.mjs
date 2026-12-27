@@ -171,6 +171,39 @@ export function pay(s, o, time = Date.now()) {
   if (!o || o.cancelled) throw Error('Invalid order')
   if (!o.paid) o.paid = time
 }
+export function shipmentOptions(o) {
+  if (!qualifies(o)) return []
+  switch (o.shipment?.status) {
+    case undefined:
+      return o.fulfilled ? [] : ['Packed']
+    case 'Packed':
+    case 'Retry':
+      return ['Shipped']
+    case 'Shipped':
+      return ['Delivered', 'Failed', 'Returned']
+    case 'Failed':
+      return ['Retry', 'Returned']
+    case 'Delivered':
+      return ['Returned']
+    default:
+      return []
+  }
+}
+export function simulateShipment(s, o, status, version, now = Date.now()) {
+  if (!s.demo) throw Error('Demo only')
+  if (
+    !o ||
+    version !== (o.shipment?.events.length ?? 0) ||
+    !shipmentOptions(o).includes(status) ||
+    now < (o.shipment?.events.at(-1).at ?? o.paid)
+  )
+    throw Error('Invalid or stale shipment update')
+  const shipment = (o.shipment ??= { tracking: 'SIM-' + o.id, events: [] })
+  shipment.events.push({ status, at: now })
+  shipment.status = status
+  if (status === 'Delivered') fulfill(o, now)
+  return ['Failed', 'Returned'].includes(status)
+}
 export function fulfill(o, time = Date.now()) {
   if (!qualifies(o)) throw Error('Payment required')
   o.fulfilled ??= time
@@ -252,9 +285,16 @@ export function schedules(s, c, now = Date.now()) {
           ([k, at]) => at <= now && (k < 3 || s.enabled[k]),
         )?.[0] ?? -1
       const stock = Boolean(sellingUnit(s.products[o.p], o.unitId)?.stock)
+      const shipmentHold = list.some(
+        (item) => item.shipment && item.shipment.status !== 'Delivered',
+      )
       const ready =
-        stock && kind >= 0 && !o.sent.includes(kind) && !blocked(s, c, now)
-      return { o, date, contact, kind, ready, stock }
+        !shipmentHold &&
+        stock &&
+        kind >= 0 &&
+        !o.sent.includes(kind) &&
+        !blocked(s, c, now)
+      return { o, date, contact, kind, ready, stock, shipmentHold }
     })
     .sort((a, b) => (a.contact ?? Infinity) - (b.contact ?? Infinity))
 }

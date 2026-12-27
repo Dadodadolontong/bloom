@@ -74,7 +74,7 @@ Visit http://127.0.0.1:4317 using the numeric address. Stop with Ctrl+C. The run
 1. Open Rina Putri from Dashboard and select Autopilot. Demo customers have simulated consent.
 2. In Automations enable Reorder reminder and click Run now. The scheduler also checks every minute.
 3. In Inbox select Rina. Simulate REORDER followed by CONFIRM as separate inbound messages.
-4. Open the link in the thread, simulate payment, then open Orders and mark the paid order fulfilled. The next estimated reorder follows the catalog interval times the quantity.
+4. Open the link in the thread, simulate payment, then open Orders and simulate Packed, Shipped and Delivered. The next estimated reorder follows the catalog interval times the quantity.
 5. Take over in Inbox. Simulate another message and verify there is no automatic response. Return to Copilot for drafts or Autopilot for automatic replies. STOP disables outreach and LATER pauses it for seven days.
 
 The dashboard shows all-time buyers with at least two paid orders divided by all buyers. The period selector affects revenue and order counts. Bar labels mark the end of each interval. Each checkout contains one product. Replenishment is tracked separately for every product.
@@ -246,3 +246,7 @@ Run focused tests with `node --test tests/recovery.test.mjs tests/recovery-clock
 ### Dummy checkout rehearsal
 
 Use the standalone demo with synthetic buyers. In checkout try Decline then Simulate payment and Replay payment. Wrong total must fail. On a separate link choose Expire or Cancel and use Orders → Replace link, or simulate late payment to trigger review. In Orders use Record refund with a unique reference per incremental amount. Retry the same reference and amount to verify idempotence. Run `node --test tests/automation.test.mjs`.
+
+### Dummy logistics
+
+In demo Orders choose Simulate Packed → Shipped → Delivered. Orders and Inbox show the SIM tracking history. Failed and Returned lock the conversation for staff. For a failed attempt choose Retry → Shipped before delivery. Review and release the handoff separately. A return holds replenishment until the order is fully refunded. Record physical restocking explicitly for shipped goods. Delivery is the demo fulfillment milestone. Live manual fulfillment is unchanged. Run `node --test tests/automation.test.mjs`.

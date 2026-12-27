@@ -74,7 +74,11 @@ export function reconcile(s, o, b, actor = 'Gateway', now = Date.now()) {
     )
       throw Error('Invalid refund amount')
     if (amount === balance(o)) {
-      if (!o.fulfilled || b.restock === true) {
+      if (
+        (!o.fulfilled &&
+          !o.shipment?.events.some((x) => x.status === 'Shipped')) ||
+        b.restock === true
+      ) {
         stock(s, o, o.q)
         o.restocked = o.q
       }

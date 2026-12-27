@@ -96,7 +96,7 @@ export function channel(c, kind, policy, now) {
 }
 export function opportunities(s, c, rows, now, policy) {
   const result = []
-  for (const { o, date, stock } of rows) {
+  for (const { o, date, stock, shipmentHold } of rows) {
     const events = timeline(s, o, date).filter(
       ([k, at]) => s.enabled[k] && (o.paid || !o.expiresAt || at < o.expiresAt),
     )
@@ -116,6 +116,7 @@ export function opportunities(s, c, rows, now, policy) {
         continue
       const route = channel(c, kind, policy, now)
       const reason =
+        (shipmentHold ? 'Shipment pending' : '') ||
         blocked(s, c, now) ||
         (!stock ? 'Out of stock' : '') ||
         (!['Template', 'Session', 'Simulation'].includes(route) ? route : '')

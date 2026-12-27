@@ -55,3 +55,52 @@ test('product overrides cannot weaken global limits or conflicting actions', () 
   assert.equal(d().reason, 'prices')
   assert.throws(() => rule('a', 'run'))
 })
+
+import { packLookup } from '../src/agent.mjs'
+import { migrateUnits } from '../src/core.mjs'
+test('catalog focus switches, filters families and respects verified quantities', async () => {
+  const unit = (label, price, quantity, base, aliases = '', family = '') => ({
+    id: label,
+    label,
+    price,
+    quantity,
+    base,
+    stock: 5,
+    image: label,
+    aliases,
+    family,
+  })
+  const s = seed(false)
+  s.agent = { language: 'English' }
+  s.products = [
+    {
+      name: 'Leaf',
+      aliases: 'Tea',
+      units: [
+        unit('Mini', 100, 3, 'bag', 'tiny', 'box'),
+        unit('Maxi', 200, 10, 'bag', '', 'box'),
+      ],
+    },
+    {
+      name: 'Nectar',
+      aliases: 'Honey',
+      units: [unit('Bottle', 300, null, '')],
+    },
+    {
+      name: 'Mist',
+      units: [unit('Travel', 400, 75, 'ml'), unit('Large', 500, 150, 'ml')],
+    },
+  ]
+  migrateUnits(s)
+  const c = { lastProduct: 0, chat: [] }
+  const ask = (t) => packLookup(s, c, t)
+  assert.equal(ask('Yang box?').messages.length, 3)
+  assert.equal(ask('Tea tiny').image, 'Mini')
+  assert.equal(ask('paling murah').image, 'Mini')
+  assert.equal(ask('Kalau Honey?').image, 'Bottle')
+  assert.equal(ask('Mist 150 ml').image, 'Large')
+  assert.equal(ask('Mist 150 gram'), undefined)
+  assert.ok((await reply(s, { ...c, lastProduct: 1 }, 'Berapa ml?')).human)
+  assert.ok((await reply(s, c, 'Ada produk apa saja?')).fixed)
+  assert.equal(ask('Manfaatnya apa?'), undefined)
+})

@@ -22,6 +22,7 @@ import {
 } from './agent.mjs'
 import {
   seed,
+  resolveCatalog,
   sellingUnit,
   migrateUnits,
   orderName,
@@ -205,6 +206,12 @@ async function incoming(c, text) {
   if (c.mode === 'Human') return
   const auto = c.mode === 'Autopilot'
   if (auto && !s.globalAutopilot && !result.sensitive) return
+  const focus = resolveCatalog(s, c, text)
+  if (focus.named.length === 1 && !result.sensitive) {
+    c.lastProduct = s.products.indexOf(focus.product)
+    if (c.cart?.p !== c.lastProduct) delete c.cart
+    if (c.choosing !== c.lastProduct) delete c.choosing
+  }
   const choosingOrder =
     result.chooseUnit &&
     /\b(reorder|pesan|beli|buy|order|checkout)\b/i.test(text)
@@ -216,9 +223,8 @@ async function incoming(c, text) {
       const units = product.units.filter(
         (u) => u.stock > 0 && Number.isSafeInteger(u.price) && u.price > 0,
       )
-      const family = units.filter((u) =>
-        text.toLowerCase().includes(u.label.split('@')[0].trim().toLowerCase()),
-      )
+      const resolution = resolveCatalog(s, c, text)
+      const family = resolution.selected.filter((u) => units.includes(u))
       if (units.length) {
         const ticket = Symbol()
         pending.set(c.id, ticket)

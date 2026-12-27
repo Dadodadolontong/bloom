@@ -254,14 +254,48 @@ export async function reply(s, c, text) {
       text: '',
       reason: g.reason || 'Review required',
     }
-  const matches = s.products.filter((p) => t.includes(p.name.toLowerCase()))
+  const resolved = resolveCatalog(s, c, text)
+  const matches = resolved.named
+  if (
+    /\b(ada produk apa|produk apa saja|what products|list products|katalog|catalog)\b/.test(
+      t,
+    ) &&
+    !matches.length
+  )
+    return {
+      fixed: true,
+      text:
+        s.products
+          .filter((x) => x.units.some((u) => priced(u) && u.stock))
+          .map((x) => x.name)
+          .join(', ') +
+        (/produk|katalog/.test(t)
+          ? '. Mau tahu lebih lanjut tentang yang mana?'
+          : '. Which interests you?'),
+    }
+  if (
+    !matches.length &&
+    /pesan lagi|reorder|beli lagi/.test(t) &&
+    c.lastProduct == null &&
+    new Set(
+      (s.orders || [])
+        .filter((o) => o.paid && o.customer === c.id)
+        .map((o) => o.p),
+    ).size > 1
+  )
+    return {
+      fixed: true,
+      text: 'Which product and unit would you like to reorder?',
+    }
+
   if (matches.length > 1)
     return {
+      fixed: true,
       text:
         matches.map((p) => p.name + ' · ' + priceList(p)).join(' / ') +
         ' Which product would you prefer?',
     }
-  const index = s.products.findIndex((p) => t.includes(p.name.toLowerCase()))
+  const index = s.products.indexOf(matches[0])
   const previous = due(s, c).o
   const p =
     index >= 0
@@ -273,6 +307,18 @@ export async function reply(s, c, text) {
       text:
         'Which product interests you? ' +
         s.products.map((x) => x.name).join(', '),
+    }
+  if (
+    resolved.product === item &&
+    (resolved.invalid ||
+      (/\b(berapa|how many)\s+ml\b/.test(t) &&
+        !item.units.some((u) => u.base === 'ml' && sachetCount(u))))
+  )
+    return {
+      sensitive: true,
+      human: true,
+      text: '',
+      reason: 'Unverified size or base unit',
     }
   const confirming = /^(confirm|ya|yes|setuju)$/i.test(t.trim()) && c.cart
   const reordering = /\b(reorder|pesan lagi|beli lagi)\b/.test(t)
@@ -297,6 +343,13 @@ export async function reply(s, c, text) {
       }
     })
     .filter((x) => x.match)
+  if (
+    !choices.length &&
+    resolved.product === item &&
+    resolved.specific &&
+    resolved.selected.length === 1
+  )
+    choices.push({ unit: resolved.selected[0], match: [t] })
   const exact = choices.filter((x) => x.match[0].trim() === t.trim())
   const selected =
     choices.length === 1 ? choices[0] : exact.length === 1 ? exact[0] : null
@@ -387,4 +440,81 @@ function priceList(product) {
       .map((u) => u.label + ' ' + money(u.price))
       .join(', ') || 'Out of stock'
   )
+}
+
+const normalize = (x) =>
+  String(x || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+export function resolveCatalog(s, c, text) {
+  const t = normalize(text)
+  const includes = (x) =>
+    normalize(x) && (' ' + t + ' ').includes(' ' + normalize(x) + ' ')
+  const labels = (x) =>
+    [x.name || x.label, ...(x.aliases || '').split(',')]
+      .map(normalize)
+      .filter(Boolean)
+  const named = s.products.filter((p) => labels(p).some(includes))
+  const product =
+    named.length === 1
+      ? named[0]
+      : named.length
+        ? undefined
+        : s.products[
+            c.choosing ??
+              c.cart?.p ??
+              c.lastProduct ??
+              (s.products.length === 1 ? 0 : -1)
+          ]
+  const units = product?.units || []
+  const family = (u) => normalize(u.family || u.label.split('@')[0])
+  const exact = units.filter((u) => labels(u).some(includes))
+  const families = units.filter((u) => includes(family(u)))
+  const bases = new Set(
+    [
+      ...units.map((u) => normalize(u.base)),
+      'sachet',
+      'pc',
+      'pcs',
+      'ml',
+      'gram',
+      'g',
+      'tablet',
+      'capsule',
+      'kapsul',
+      'liter',
+      'kg',
+    ].filter(Boolean),
+  )
+  const sizes = [...t.matchAll(/\b(\d+)\s*([a-z]+)\b/g)]
+    .map(([, n, b]) => [
+      +n,
+      b === 'saset' ? 'sachet' : b === 'pcs' ? b : b.replace(/s$/, ''),
+    ])
+    .filter(([, b]) => bases.has(b))
+  const size = Number(
+    t.match(/\b(?:isi|yang|yg|pack)\s+(\d+)\b/)?.[1] ?? t.match(/^(\d+)$/)?.[1],
+  )
+  let selected = exact.length ? exact : families.length ? families : units
+  const fits = (u, n, b) =>
+    sachetCount(u) === n && (!b || normalize(u.base || 'sachet') === b)
+  if (sizes.length)
+    selected = selected.filter((u) => sizes.some(([n, b]) => fits(u, n, b)))
+  else if (size) selected = selected.filter((u) => fits(u, size))
+  const specific = !!(exact.length || families.length || size || sizes.length)
+  const invalid =
+    specific &&
+    (!selected.length ||
+      sizes.some(([n, b]) => !selected.some((u) => fits(u, n, b))))
+  const tokens = product
+    ? [
+        ...labels(product),
+        ...units.flatMap((u) => [...labels(u), family(u)]),
+        ...bases,
+      ]
+        .filter(includes)
+        .sort((a, b) => b.length - a.length)
+    : []
+  return { named, product, selected, specific, invalid, tokens }
 }

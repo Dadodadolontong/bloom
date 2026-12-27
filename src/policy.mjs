@@ -1,3 +1,4 @@
+import { resolveCatalog } from './core.mjs'
 export const defaults = {
   instructions: {
     identity: 'WhatsApp sales assistant',
@@ -105,22 +106,7 @@ export function changeRule(s, b) {
 }
 export function decision(s, c, text) {
   const t = text.toLowerCase()
-  const named = s.products.filter((p) =>
-    [p.name, ...(p.aliases || '').split(',')].some(
-      (x) => x.trim() && t.includes(x.trim().toLowerCase()),
-    ),
-  )
-  const p =
-    named.length === 1
-      ? named[0]
-      : named.length
-        ? null
-        : s.products[
-            c.choosing ??
-              c.cart?.p ??
-              c.lastProduct ??
-              (s.products.length === 1 ? 0 : -1)
-          ]
+  const { product: p } = resolveCatalog(s, c, text)
   const scopes = [
     'global',
     p?.category ? 'category/' + p.category : null,

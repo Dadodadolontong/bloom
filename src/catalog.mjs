@@ -100,6 +100,13 @@ export function saveProduct(s, b, db) {
         (fromLabel && fromLabel !== sachets))
     )
       throw Error('Enter a positive sachet count matching the unit label.')
+    if (
+      sachets &&
+      !fromLabel &&
+      !row.base?.trim() &&
+      row.quantity !== undefined
+    )
+      throw Error('Specify the base unit')
     const base = row.base?.trim() || (sachets ? 'sachet' : '')
     if (base && !sachets)
       throw Error('Enter contents quantity for this base unit')

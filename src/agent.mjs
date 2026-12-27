@@ -4,7 +4,14 @@ import {
   randomBytes,
   scryptSync,
 } from 'node:crypto'
-import { reply, money, priced, sachetCount, sachetRate } from './core.mjs'
+import {
+  resolveCatalog,
+  reply,
+  money,
+  priced,
+  sachetCount,
+  sachetRate,
+} from './core.mjs'
 
 const providers = {
   local: ['Local sales scripts'],
@@ -151,6 +158,12 @@ export function context(s, c, text) {
         .filter((u) => u.stock > 0 && priced(u))
         .map((u) => ({
           product: p.name,
+          aliases: p.aliases,
+          category: p.category,
+          unitAliases: u.aliases,
+          family: u.family,
+          quantity: sachetCount(u),
+          base: u.base,
           unit: u.label,
           priceIDR: u.price,
           productIndex,
@@ -339,7 +352,9 @@ export function alternatives(s, product, units, indonesian, intro = '') {
             '.'
           : ' That saves about ' +
             savings +
-            ' per sachet compared with the ' +
+            ' per ' +
+            base +
+            ' compared with the ' +
             sachetCount(other) +
             '-' +
             base +
@@ -365,35 +380,20 @@ export function packLookup(s, c, text) {
     .replace(/[?!.,@]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  const named = s.products.filter((p) => t.includes(p.name.toLowerCase()))
-  const product =
-    named.length === 1
-      ? named[0]
-      : !named.length
-        ? (s.products[c.lastProduct] ??
-          (s.products.length === 1 ? s.products[0] : undefined))
-        : undefined
-  if (!product) return
-  const size =
-    t.match(/\b(\d+)\s*(?:sachets?|saset|pcs)\b/)?.[1] ??
-    t.match(/\b(?:isi|yang|yg|pack)\s+(\d+)\b/)?.[1] ??
-    t.match(/^(\d+)$/)?.[1]
-  const families = product.units
-    .map((u) => u.label.split('@')[0].toLowerCase().trim())
-    .filter((label) => label.length > 2 && t.includes(label))
-  const family = families[0]
+  const { named, product, selected, specific, invalid, tokens } =
+    resolveCatalog(s, c, text)
+  if (!product || invalid) return
   if (
-    !family &&
-    !size &&
+    !specific &&
     !named.length &&
-    !/\b(opsi|pilihan|kemasan|ukuran|harga|harganya|alternatif|varian|prices?|options|sizes|packs|packages|foto|gambar|hemat)\b/.test(
+    !/\b(opsi|pilihan|kemasan|ukuran|harga|harganya|alternatif|varian|prices?|options|sizes|packs|packages|foto|gambar|hemat|murah|cheapest)\b/.test(
       t,
     )
   )
     return
-  const remainder = t
-    .replace(product.name.toLowerCase(), '')
-    .replace(family || '', '')
+  const remainder = tokens
+    .reduce((a, x) => (' ' + a + ' ').replace(' ' + x + ' ', ' ').trim(), t)
+    .replace(/\b(kalau|kalo|murah|cheapest)\b/g, '')
     .replace(
       /\b(opsi|pilihan|kemasan|ukuran|alternatif|varian|prices|options|sizes|packs|packages|paling|hemat|terbaik|aja|apa|saja|semua|available|which|are|your|all|can|i|see|photos|best|value)\b/g,
       '',
@@ -403,7 +403,7 @@ export function packLookup(s, c, text) {
       /\b(modelnya|model|bagaimana|gimana|bentuknya|kemasannya|tampilannya|tunjukkan|bolehkah)\b/g,
       '',
     )
-    .replace(/\b\d+\b/, (n) => (n === size ? '' : n))
+    .replace(/\b\d+\b/, (n) => (specific ? '' : n))
     .trim()
   if (
     remainder &&
@@ -412,19 +412,12 @@ export function packLookup(s, c, text) {
     )
   )
     return
-  const options = product.units
-    .filter(
-      (u) =>
-        (!family || u.label.toLowerCase().startsWith(family)) &&
-        (!size ||
-          (sachetCount(u)
-            ? sachetCount(u) === Number(size)
-            : u.label.match(/\d+/g)?.includes(size))) &&
-        u.stock > 0 &&
-        priced(u),
-    )
+  let options = selected
+    .filter((u) => u.stock > 0 && priced(u))
     .sort((a, b) => a.price - b.price)
   if (!options.length) return
+  if (/\b(murah|cheapest)\b/.test(t))
+    options = options.filter((u) => u.price === options[0].price)
   const indonesian =
     s.agent.language === 'Bahasa Indonesia' ||
     (s.agent.language === 'Automatic' &&
@@ -502,35 +495,38 @@ export async function selectScript(s, c, text, env, keys, request) {
     }
   const product = s.products[p.productIndex]
   const lower = text.toLowerCase()
-  const named = s.products.filter((x) => lower.includes(x.name.toLowerCase()))
-  if (named.length && !named.includes(product)) return { human: true }
-  const sizes = [
-    ...lower.matchAll(
-      /\b(\d+)\s*(?:sachets?|saset|pcs|capsules?|kapsul|tablet|ml|gram|g)\b/g,
-    ),
-  ].map((m) => m[1])
-  const explicit = product.units.filter(
-    (u) =>
-      lower.includes(u.label.toLowerCase()) ||
-      sizes.some((size) => u.label.match(/\d+/g)?.includes(size)),
+  if (
+    s.decision &&
+    !s.decision.product &&
+    s.policy?.rules?.some(
+      (r) =>
+        r.scope === product.id || r.scope === 'category/' + product.category,
+    )
   )
-  const familyMatches = product.units.filter(
-    (u) =>
-      u.label.includes('@') &&
-      lower.includes(u.label.split('@')[0].trim().toLowerCase()),
+    return {
+      human: true,
+      reason: 'Confirm product before applying scoped rules',
+    }
+  const resolved = resolveCatalog(
+    s,
+    { ...c, lastProduct: c.lastProduct ?? p.productIndex },
+    text,
   )
-  if (familyMatches.length) {
-    if (!explicit.length) explicit.push(...familyMatches)
-    else if (explicit.some((u) => !familyMatches.includes(u)))
-      return { human: true, reason: 'Check requested pack and size.' }
-  }
+  if (
+    resolved.invalid ||
+    resolved.named.length > 1 ||
+    (resolved.product && resolved.product !== product)
+  )
+    return { human: true }
+  const explicit = resolved.specific ? resolved.selected : []
+  const infoOnly =
+    /\b(manfaat|manfaatnya|benefits?|ingredients?|komposisi|kandungan|kandungannya)\b/.test(
+      lower,
+    ) && !/harga|price|foto|photo/.test(lower)
   const available = candidates
     .filter((x) => x.productIndex === p.productIndex)
     .map((x) => x.u)
-  if (
-    (sizes.length && !explicit.length) ||
-    explicit.some((u) => !available.includes(u))
-  )
+  if (explicit.some((u) => !available.includes(u)))
     return {
       human: true,
       reason: 'Requested unit unavailable. Check the pack size.',
@@ -553,6 +549,7 @@ export async function selectScript(s, c, text, env, keys, request) {
   const brief = {
     ...conversation,
     product: product.name,
+    knowledge: conversation.knowledge[p.productIndex],
     approved: approved[p.productIndex],
     featuredUnit: unit.label,
     availableUnits: relevant.map((u) => u.label),
@@ -563,9 +560,11 @@ export async function selectScript(s, c, text, env, keys, request) {
       instructions:
         prompt.instructions +
         '\nWrite the conversational part of a WhatsApp product reply. Do not invent or write numeric prices, currency, discounts, checkout commands, headings or links. Never say to look below or refer to a price list or photo. Use only relevant approved facts about this product. Do not claim medical outcomes, disease prevention, weight loss, safety or treatment. For a simple price question answer directly without unrelated features. For a broad inquiry, share one concrete detail and, where useful, ask about pack preference. For Indonesian, use natural everyday Bahasa Indonesia, no formulaic greeting, use Kak sparingly. Avoid repeating details already given. If the requested facts are missing, output HANDOFF.' +
-        (relevant.length === 1
-          ? ' Include the exact featuredUnit name and use the literal token {{PRICE}} once in the sentence where the price belongs. The store replaces it. Example: Yang kemasan kecil harganya {{PRICE}}, Kak.'
-          : ' The store separately displays all available sizes and prices. Do not list them.'),
+        (infoOnly
+          ? ' Answer only the product question. No price token or packaging pitch.'
+          : relevant.length === 1
+            ? ' Include the exact featuredUnit name and use the literal token {{PRICE}} once in the sentence where the price belongs. The store replaces it. Example: Yang kemasan kecil harganya {{PRICE}}, Kak.'
+            : ' The store separately displays all available sizes and prices. Do not list them.'),
       input: JSON.stringify(brief),
     },
     env,
@@ -590,6 +589,10 @@ export async function selectScript(s, c, text, env, keys, request) {
       human: true,
       reason: 'Staff review needed to verify product details.',
     }
+  if (infoOnly)
+    return caption.text.includes('{{PRICE}}')
+      ? { human: true }
+      : { text: caption.text, productIndex: p.productIndex }
   if (relevant.length > 1)
     return alternatives(s, product, relevant, indonesian, caption.text)
   const prices = relevant

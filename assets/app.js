@@ -1,0 +1,1171 @@
+import {
+  money,
+  due,
+  day,
+  orderName,
+  priced,
+  sachetCount,
+  sachetRate,
+} from '/core.mjs'
+const root = document.querySelector('#app'),
+  dialog = document.querySelector('dialog')
+let s,
+  id,
+  page = 'Dashboard',
+  period = 30,
+  search = '',
+  busy = false
+const paths = [
+  'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  'M21 11a9 9 0 1 1-17 4L3 21l6-2 M8 10h8 M8 14h5',
+  'M15 21v-2a6 5 0 0 0-12 0v2 M9 4a4 4 0 1 1-.1 0 M16 5q6 3 0 7 M18 15q4 0 4 6',
+  'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M8 5l9 5',
+  'M4 7h16l1 14H3z M8 10V6a4 4 0 0 1 8 0v4',
+  'M11 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2z M19 2v5 M16.5 4.5h5',
+  'M14 2L4 14h7l-1 8 10-12h-7z',
+  'M3 6h18M3 18h18M7 3v6M17 15v6',
+  'M4 7h16l-4-4 M20 17H4l4 4 M20 7v4 M4 17v-4',
+  'M12 5v14 M5 12h14',
+  'M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4',
+]
+const pages = [
+  'Dashboard',
+  'Inbox',
+  'Customers',
+  'Products',
+  'Orders',
+  'AI Agent',
+  'Automations',
+  'Settings',
+]
+const icon = (i) =>
+  '<svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="' +
+  paths[i] +
+  '"/></svg>'
+const h = (x) =>
+  String(x ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+const btn = (label, cmd, cl = '') =>
+  '<button type="button" class="' +
+  cl +
+  '" data-do="' +
+  cmd +
+  '">' +
+  label +
+  '</button>'
+const date = (t) =>
+  new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+const pill = (x, color = '') =>
+  '<span class="pill ' + color + '">' + h(x) + '</span>'
+const avatar = (c) =>
+  '<span class="avatar">' +
+  h(
+    c.name
+      .split(' ')
+      .map((x) => x[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase(),
+  ) +
+  '</span>'
+const person = (c) =>
+  '<div class="row">' + avatar(c) + '<b>' + h(c.name) + '</b></div>'
+const client = (i) => s.customers.find((c) => c.id === i)
+const table = (heads, rows) =>
+  '<div class="scroll"><table><thead><tr>' +
+  heads.map((x) => '<th>' + x + '</th>').join('') +
+  '</tr></thead><tbody>' +
+  rows
+    .map(
+      (row) => '<tr>' + row.map((x) => '<td>' + x + '</td>').join('') + '</tr>',
+    )
+    .join('') +
+  '</tbody></table>' +
+  (rows.length ? '' : '<p>No records yet.</p>') +
+  '</div>'
+const field = (label, name, value = '', type = 'text') =>
+  '<label>' +
+  label +
+  '<input required name="' +
+  name +
+  '" type="' +
+  type +
+  '" value="' +
+  h(value) +
+  '"></label>'
+function modal(title, body, action) {
+  dialog.innerHTML =
+    '<h2>' +
+    title +
+    '</h2><form data-action="' +
+    action +
+    '">' +
+    body +
+    '<div class="row">' +
+    btn('Cancel', 'close') +
+    '<button class="primary push">Continue</button></div></form>'
+  dialog.showModal()
+}
+async function api(path, b = {}) {
+  const r = await fetch('/' + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(b),
+  })
+  const data = await r.json()
+  if (r.status === 401) {
+    root.innerHTML =
+      '<article class="center"><h2>Bloom · Sign in</h2><form data-action="login">' +
+      field('Password', 'password', '', 'password') +
+      '<button>Sign in</button></form></article>'
+    return null
+  }
+  if (!r.ok) throw Error(data.error || 'Request denied')
+  return data
+}
+const action = (b) => api('action', { id, ...b })
+const colors = ['#7454ef', '#39bda1', '#ffb648']
+const dot = (i) => '<i class="dot" style="background:' + colors[i] + '"></i>'
+function stage(c) {
+  const { date: d, o } = due(s, c)
+  return !o
+    ? 'Lead'
+    : !o.paid
+      ? 'Pending'
+      : !d
+        ? 'Awaiting shipment'
+        : d < Date.now()
+          ? 'Overdue'
+          : d < Date.now() + 7 * day
+            ? 'Due soon'
+            : 'Active'
+}
+function customers(list) {
+  return table(
+    ['Customer', 'Last product', 'Reorder date', 'Status', 'Agent mode', ''],
+    list.map((c) => {
+      const { date: d, o } = due(s, c)
+      return [
+        person(c),
+        o ? h(orderName(o)) : '—',
+        d ? date(d) : '—',
+        pill(stage(c), stage(c) === 'Active' ? 'green' : ''),
+        h(c.mode),
+        btn('Open chat →', 'chat:' + c.id, 'link'),
+      ]
+    }),
+  )
+}
+function dashboard() {
+  const now = Date.now(),
+    orders = s.orders.filter((o) => o.paid).sort((a, b) => a.paid - b.paid),
+    seen = new Set(),
+    repeat = new Set(),
+    bars = Array.from({ length: 7 }, () => [0, 0])
+  let revenue = 0,
+    count = 0
+  for (const o of orders) {
+    const i = 6 - Math.floor(((now - o.paid) * 7) / (period * day))
+    const again = seen.has(o.customer)
+    if (again) repeat.add(o.customer)
+    seen.add(o.customer)
+    if (i >= 0 && i < 7) {
+      bars[i][+again] += o.total
+      revenue += o.total
+      count++
+    }
+  }
+  const max = Math.max(1, ...bars.map((x) => x[0] + x[1]))
+  const list = s.customers
+    .filter((c) => ['Overdue', 'Due soon'].includes(stage(c)))
+    .sort((a, b) => due(s, a).date - due(s, b).date)
+  const groups = [
+      repeat.size,
+      seen.size - repeat.size,
+      s.customers.length - seen.size,
+    ],
+    n = s.customers.length || 1
+  return (
+    '<div class="grid">' +
+    [
+      [
+        'Revenue',
+        revenue >= 1000000
+          ? 'Rp ' + (revenue / 1000000).toFixed(2) + 'M'
+          : money(revenue),
+        4,
+        'Last ' + period + ' days',
+      ],
+      ['Paid orders', count, 3, 'Last ' + period + ' days'],
+      [
+        'Repeat rate',
+        Math.round((100 * repeat.size) / (seen.size || 1)) + '%',
+        8,
+        'All-time buyers',
+      ],
+      ['Reorders due', list.length, 10, 'Overdue or next 7 days'],
+    ]
+      .map(
+        ([label, value, i, sub], j) =>
+          '<article><div class="row muted"><span class="avatar tile" style="background:' +
+          ['#eeeaff', '#dbf7ef', '#e5efff', '#fff0dc'][j] +
+          ';color:' +
+          ['#6845de', '#0f966e', '#3571cf', '#ce7d16'][j] +
+          '">' +
+          icon(i) +
+          '</span>' +
+          label +
+          '</div><div class="metric">' +
+          value +
+          '</div><small>' +
+          sub +
+          '</small></article>',
+      )
+      .join('') +
+    '</div>' +
+    '<div class="split"><article><div class="row"><h2>Sales revenue</h2><small class="push">' +
+    dot(0) +
+    'Repeat</small><small><i class="dot" style="background:#c9bfff"></i>First order</small></div><div class="chart">' +
+    bars
+      .map(
+        ([a, b], i) =>
+          '<div class="bar" title="' +
+          money(a + b) +
+          '"><div style="height:' +
+          (100 * (a + b)) / max +
+          '%"><i style="height:' +
+          (100 * b) / (a + b || 1) +
+          '%"></i></div><small>' +
+          date(now - ((6 - i) * period * day) / 7) +
+          '</small></div>',
+      )
+      .join('') +
+    '</div></article><article><h2>Customer breakdown</h2><div class="donut" style="background:' +
+    (s.customers.length
+      ? 'conic-gradient(#7454ef ' +
+        (100 * groups[0]) / n +
+        '%,#39bda1 0 ' +
+        (100 * seen.size) / n +
+        '%,#ffb648 0)'
+      : '#eee') +
+    '"><div><strong>' +
+    s.customers.length +
+    '</strong><small>Customers</small></div></div>' +
+    groups
+      .map(
+        (x, i) =>
+          '<div class="legend"><span>' +
+          dot(i) +
+          ['Repeat buyers', 'First-time buyers', 'Leads'][i] +
+          '</span><b>' +
+          x +
+          '</b></div>',
+      )
+      .join('') +
+    '</article></div><article><div class="row"><h2>Reorder queue</h2>' +
+    pill(list.length, 'purple') +
+    btn('All customers →', 'nav:Customers', 'link push') +
+    '</div>' +
+    customers(list.slice(0, 5)) +
+    '</article>'
+  )
+}
+function inbox() {
+  const c = client(id)
+  if (!c) return '<article>Add a customer to start.</article>'
+  const { o } = due(s, c)
+  return (
+    '<div class="split threads"><article class="contacts"><div class="row">' +
+    s.customers
+      .map((x) =>
+        btn(
+          avatar(x) + h(x.name) + (x.reason ? ' • Review' : ''),
+          'chat:' + x.id,
+          x === c ? 'active' : '',
+        ),
+      )
+      .join('') +
+    '</div></article><article><div class="row">' +
+    person(c) +
+    pill(c.mode, 'purple') +
+    '<span class="push"></span>' +
+    ['Human', 'Copilot', 'Autopilot']
+      .map((x) =>
+        btn(
+          x === 'Human' ? 'Take over' : x,
+          'mode:' + x,
+          c.mode === x ? 'active' : '',
+        ),
+      )
+      .join('') +
+    '</div><p>' +
+    (!s.globalAutopilot
+      ? 'Global Autopilot is off. Automatic replies and reminders are paused.'
+      : c.mode === 'Human'
+        ? 'Automatic replies paused. Select Autopilot to resume for new messages.'
+        : c.mode === 'Copilot'
+          ? 'Drafts only. Select Autopilot to send automatic replies.'
+          : s.agent.autopilot
+            ? 'AI auto-replies enabled.'
+            : 'Local auto-replies enabled.') +
+    '</p><p>' +
+    (s.products.some((p) => p.units.some((u) => u.stock > 0))
+      ? ''
+      : 'No in-stock products. Add products for prices and recommendations. ') +
+    h(c.phone) +
+    ' · ' +
+    stage(c) +
+    (o ? ' · ' + h(orderName(o)) + ' × ' + o.q : '') +
+    '</p><div class="row">' +
+    btn(
+      c.consent ? 'Disable reminders' : 'Record reminder consent',
+      'consent',
+      'link',
+    ) +
+    btn('Create checkout', 'checkout', 'link') +
+    btn('Order history', 'history', 'link') +
+    (s.agent.provider !== 'local' && c.chat.some((m) => m.role === 'customer')
+      ? btn(
+          s.agent.provider === 'subscription'
+            ? 'Prepare prompt'
+            : 'Suggest reply',
+          'suggest',
+          'link',
+        )
+      : '') +
+    '</div><b>' +
+    (s.generating.includes(c.id) ? 'Preparing a draft…' : h(c.reason)) +
+    '</b><div class="chat">' +
+    c.chat
+      .map(
+        (m) =>
+          '<div class="bubble ' +
+          (m.role === 'customer' ? '' : 'own') +
+          '"><small>' +
+          h(m.role) +
+          ' · ' +
+          date(m.at) +
+          ' ' +
+          h(m.status) +
+          '</small><br>' +
+          (m.image
+            ? '<img class="chat-product" alt="Product photo" src="/images/' +
+              h(m.image) +
+              '">'
+            : '') +
+          h(m.text).replace(
+            /https?:\/\/[^\s]+/g,
+            (x) =>
+              '<a target="_blank" rel="noopener" href="' +
+              x +
+              '">' +
+              x +
+              '</a>',
+          ) +
+          '</div>',
+      )
+      .join('') +
+    '</div><form data-action="send" class="row"><textarea class="grow" name="text" placeholder="Write a reply" required>' +
+    h(c.draft) +
+    '</textarea><button class="primary">Send</button></form>' +
+    (s.demo
+      ? '<hr><form data-action="simulate" class="row"><input class="grow" name="text" required placeholder="Simulate a customer message, e.g. Reorder"><button>Simulate inbound</button></form>'
+      : '') +
+    '</article></div>'
+  )
+}
+function orders(list) {
+  return table(
+    ['Customer', 'Product', 'Total', 'Date', 'Status', ''],
+    list.map((o) => [
+      h(client(o.customer).name),
+      h(orderName(o)) + ' × ' + o.q,
+      money(o.total),
+      date(o.at),
+      pill(
+        o.cancelled
+          ? 'Cancelled'
+          : o.fulfilled
+            ? 'Fulfilled'
+            : o.paid
+              ? 'Paid'
+              : 'Unpaid',
+        o.paid ? 'green' : '',
+      ),
+      o.cancelled || o.fulfilled
+        ? ''
+        : o.paid
+          ? btn('Mark fulfilled', 'fulfill:' + o.id)
+          : (o.url
+              ? '<a href="' + h(o.url) + '" target="_blank">Checkout</a>'
+              : 'Review required') +
+            (s.demo ? btn('Cancel', 'cancel:' + o.id, 'link') : ''),
+    ]),
+  )
+}
+function providerFields(provider) {
+  const opt = s.providers.find((p) => p.id === provider)
+  if (provider === 'local')
+    return '<p>Built-in sales scripts work without a model or credentials.</p>'
+  if (provider === 'subscription')
+    return '<p>Prepare a prompt, review the context, then paste it into your own ChatGPT or Claude chat. Bring the response back here for review. No automated account access.</p>'
+  const selected = provider === s.agent.provider
+  return (
+    field('Model ID', 'model', selected ? s.agent.model : '') +
+    (opt.canSave
+      ? '<label>API key' +
+        (opt.configured ? ' · configured, leave blank to keep' : '') +
+        '<input type="password" name="token" autocomplete="new-password" ' +
+        (opt.configured ? '' : 'required') +
+        '></label>'
+      : '<p>Credential supplied by the server. ' +
+        (opt.configured ? 'Configured.' : 'Missing key. Check README.md.') +
+        '</p>') +
+    (opt.saved ? btn('Remove saved key', 'forget:' + provider, 'link') : '') +
+    (provider === 'huggingface'
+      ? '<p>Uses Inference Providers credits. Additional usage may be billable.</p>'
+      : '') +
+    '<label class="row"><input name="copilot" type="checkbox" ' +
+    (selected && s.agent.copilot ? 'checked' : '') +
+    '> Automatically draft in Copilot</label><label class="row"><input name="autopilot" type="checkbox" ' +
+    (selected && s.agent.autopilot ? 'checked' : '') +
+    '> Send AI replies in Autopilot</label><p>Product replies use approved information and include the selling unit’s price and photo when available. Both options share recent messages, purchases and catalog information with the provider. Copilot drafts require review.</p>'
+  )
+}
+function agentScreen() {
+  const a = s.agent
+  return (
+    '<div class="agent-grid"><article><h2>Sales assistant</h2><p>Configure the model for drafts and previews.</p><form data-action="agent"><label>Provider<select name="provider" id="provider">' +
+    s.providers
+      .map(
+        (p) =>
+          '<option value="' +
+          p.id +
+          '" ' +
+          (a.provider === p.id ? 'selected' : '') +
+          (p.available ? '' : ' disabled') +
+          '>' +
+          h(p.name) +
+          '</option>',
+      )
+      .join('') +
+    '</select></label><div id="provider-fields">' +
+    providerFields(a.provider) +
+    '</div><label>Reply language<select name="language">' +
+    ['Automatic', 'Bahasa Indonesia', 'English']
+      .map(
+        (x) =>
+          '<option ' +
+          (x === a.language ? 'selected' : '') +
+          '>' +
+          x +
+          '</option>',
+      )
+      .join('') +
+    '</select></label><label>Brand voice for model drafts<textarea name="tone" maxlength="500">' +
+    h(a.tone) +
+    '</textarea></label><button class="primary">Save settings</button></form></article>' +
+    '<article><div class="row"><h2>Playground</h2>' +
+    pill(a.provider, 'purple') +
+    '</div><p>Uses saved settings. Nothing is sent to WhatsApp.</p><form data-action="play"><label>Context<select name="id"><option value="">No customer history</option>' +
+    s.customers
+      .map((c) => '<option value="' + c.id + '">' + h(c.name) + '</option>')
+      .join('') +
+    '</select></label>' +
+    (a.autopilot
+      ? '<label>Preview mode<select name="preview"><option value="auto">Autopilot</option><option value="draft">Copilot draft</option></select></label>'
+      : '') +
+    '<label>Customer message<textarea name="text" required>Halo, saya ingin tahu harga ' +
+    h(s.products[0]?.name || 'Vitamin C') +
+    '.</textarea></label><button class="primary">Preview reply</button></form><div id="answer" aria-live="polite"></div><hr><h3>Sales playbooks</h3><p>Product comparisons · Price objections · Reorders · Human handoff</p><hr><p>Bloom supplies approved product facts and adds current prices and available photos to automatic product answers.</p></article></div>'
+  )
+}
+function manualPrompt(prompt, inbox) {
+  dialog.innerHTML =
+    '<h2>Subscription draft</h2><p>Review and remove identifying details before copying.</p><textarea id="prompt"></textarea><div class="row">' +
+    btn('Copy prompt', 'copy') +
+    '<a target="_blank" rel="noreferrer" href="https://chatgpt.com/">ChatGPT</a><a target="_blank" rel="noreferrer" href="https://claude.ai/new">Claude</a></div><form data-action="' +
+    (inbox ? 'paste' : 'preview') +
+    '"><label>Paste the reply<textarea required name="text"></textarea></label><div class="row">' +
+    btn('Cancel', 'close') +
+    '<button class="primary">Use draft</button></div></form>'
+  dialog.querySelector('#prompt').value = prompt
+  dialog.showModal()
+}
+function thumbnail(u) {
+  return u.image
+    ? '<img class="unit-photo" alt="' +
+        h(u.label) +
+        '" src="' +
+        (u.image.startsWith('data:') ? h(u.image) : '/images/' + h(u.image)) +
+        '">'
+    : '<span class="unit-photo">' + icon(3) + '</span>'
+}
+function unitRow(u = {}) {
+  const row = document.createElement('div')
+  row.className = 'unit-row'
+  row.unitId = u.id
+  row.photo = u.image
+  row.innerHTML =
+    '<div class="photo-tools"><label title="Choose unit image">' +
+    thumbnail(u) +
+    '<small>Upload</small><input type="file" accept="image/png,image/jpeg,image/webp" aria-label="Unit image"></label>' +
+    btn('Clear', 'clearPhoto', 'link') +
+    '</div>' +
+    field('Selling unit', 'label', u.label) +
+    '<label>Sachets<input name="sachets" type="number" min="1" placeholder="Optional" value="' +
+    (sachetCount(u) ?? '') +
+    '"></label>' +
+    field('Price (IDR)', 'price', u.price, 'number') +
+    field('Stock', 'stock', u.stock ?? 0, 'number') +
+    field('Days per unit', 'days', u.days ?? 30, 'number') +
+    btn('Remove', 'removeUnit', 'link')
+  row.querySelector('[name=label]').placeholder = 'Box, pack…'
+  row.querySelector('[name=label]').maxLength = 60
+  for (const input of row.querySelectorAll('input[type=number]'))
+    input.min = input.name === 'stock' ? 0 : 1
+  row.querySelector('[type=file]').onchange = async (event) => {
+    const file = event.target.files[0]
+    if (!file) return
+    const submit = dialog.querySelector('button[type=submit]')
+    submit.disabled = true
+    row.dataset.loading = 'yes'
+    try {
+      if (
+        !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ||
+        file.size > 12 * 1024 * 1024
+      )
+        throw Error('Choose a JPEG, PNG or WebP up to 12 MB.')
+      const bitmap = await createImageBitmap(file)
+      const canvas = document.createElement('canvas')
+      const ratio = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height))
+      canvas.width = Math.max(1, Math.round(bitmap.width * ratio))
+      canvas.height = Math.max(1, Math.round(bitmap.height * ratio))
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      bitmap.close()
+      row.photo = canvas.toDataURL('image/jpeg', 0.82)
+      row.querySelector('.unit-photo').outerHTML = thumbnail({
+        image: row.photo,
+        label: 'Preview',
+      })
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      event.target.value = ''
+      delete row.dataset.loading
+      submit.disabled = !!dialog.querySelector('[data-loading]')
+    }
+  }
+  return row
+}
+function richMarkup(node) {
+  if (node.nodeType === 3) return h(node.textContent)
+  const contents = Array.from(node.childNodes, richMarkup).join('')
+  const tag = node.nodeName.toLowerCase()
+  if (tag === 'br') return '<br>'
+  return [
+    'b',
+    'strong',
+    'i',
+    'em',
+    'u',
+    'h3',
+    'ul',
+    'ol',
+    'li',
+    'p',
+    'div',
+  ].includes(tag)
+    ? '<' + tag + '>' + contents + '</' + tag + '>'
+    : contents
+}
+function editProduct(index) {
+  const p = s.products[index] || {}
+  const formats = [
+    ['bold', '<b>B</b>'],
+    ['italic', '<i>I</i>'],
+    ['underline', '<u>U</u>'],
+    ['insertUnorderedList', '• List'],
+    ['insertOrderedList', '1. List'],
+    ['removeFormat', 'Clear format'],
+  ]
+  modal(
+    p.name ? 'Edit product' : 'Add product',
+    field('Product name', 'name', p.name) +
+      '<div class="row"><h3>Selling units</h3>' +
+      btn('+ Add unit', 'addUnit', 'push') +
+      '</div><p>Set a price, available stock and reorder interval for each unit.</p><div id="units"></div>' +
+      '<h3 id="approved-label">Approved product information</h3><div class="editor"><div class="format-bar">' +
+      formats
+        .map(
+          ([cmd, label]) =>
+            '<button type="button" title="' +
+            cmd +
+            '" aria-label="' +
+            cmd +
+            '" data-format="' +
+            cmd +
+            '">' +
+            label +
+            '</button>',
+        )
+        .join('') +
+      '</div><div id="approved" role="textbox" aria-labelledby="approved-label" aria-multiline="true" contenteditable="true"></div></div><small>Shared by all units. The sales agent uses the text without formatting.</small>',
+    'product' + (index ?? ''),
+  )
+  const submit = dialog.querySelector('button.primary')
+  submit.type = 'submit'
+  submit.textContent = 'Save product'
+  const list = dialog.querySelector('#units')
+  for (const u of p.units ?? [{ label: 'Bottle' }]) list.append(unitRow(u))
+  const editor = dialog.querySelector('#approved')
+  if (p.rich) editor.innerHTML = p.rich
+  else editor.textContent = p.info || ''
+  editor.onpaste = (e) => {
+    e.preventDefault()
+    document.execCommand(
+      'insertText',
+      false,
+      e.clipboardData.getData('text/plain'),
+    )
+  }
+  editor.ondrop = (e) => e.preventDefault()
+  for (const button of dialog.querySelectorAll('[data-format]')) {
+    button.onmousedown = (e) => e.preventDefault()
+    button.onclick = () => {
+      editor.focus()
+      document.execCommand(button.dataset.format, false, null)
+    }
+  }
+}
+function readProduct(form) {
+  const units = Array.from(form.querySelectorAll('.unit-row'), (row) => {
+    const value = (name) => row.querySelector('[name=' + name + ']').value
+    return {
+      id: row.unitId,
+      label: value('label'),
+      sachets: value('sachets') ? Number(value('sachets')) : null,
+      price: Number(value('price')),
+      days: Number(value('days')),
+      stock: Number(value('stock')),
+      image: row.photo,
+    }
+  })
+  return {
+    units,
+    rich: Array.from(
+      form.querySelector('#approved').childNodes,
+      richMarkup,
+    ).join(''),
+    name: form.elements.name.value,
+  }
+}
+function productCard(product, index) {
+  const count = product.units.length
+  const information =
+    product.rich ||
+    h(product.info) ||
+    '<span class="muted">No approved information yet.</span>'
+  const rows = product.units.map((u) => [
+    '<div class="unit-name">' +
+      thumbnail(u) +
+      '<span>' +
+      h(u.label) +
+      '</span></div>',
+    money(u.price) +
+      (sachetRate(u)
+        ? '<small class="sachet-rate">' + sachetRate(u) + '</small>'
+        : ''),
+    u.stock === 0 ? pill('Out of stock') : u.stock.toLocaleString('id-ID'),
+    u.days + (u.days === 1 ? ' day' : ' days'),
+  ])
+  return (
+    '<article class="product-card stack"><div class="row product-heading"><h2>' +
+    h(product.name) +
+    '</h2>' +
+    pill(count + (count === 1 ? ' selling unit' : ' selling units'), 'purple') +
+    btn('Edit details', 'product:' + index, 'push') +
+    '</div><div class="product-layout"><div class="product-description"><h3>Approved product information</h3><div class="product-copy">' +
+    information +
+    '</div></div>' +
+    table(['Selling unit', 'Price', 'Stock', 'Reorder cycle'], rows) +
+    '</div></article>'
+  )
+}
+function content() {
+  switch (page) {
+    case 'Dashboard':
+      return dashboard()
+    case 'Inbox':
+      return inbox()
+    case 'Customers':
+      return (
+        '<article>' +
+        customers(
+          s.customers.filter((c) =>
+            (c.name + c.phone).toLowerCase().includes(search.toLowerCase()),
+          ),
+        ) +
+        '</article>'
+      )
+    case 'Products':
+      return (
+        s.products.map(productCard).join('') ||
+        '<article>No products yet. Add a product to start your catalog.</article>'
+      )
+    case 'Orders':
+      return '<article>' + orders(s.orders) + '</article>'
+    case 'Automations':
+      return (
+        ['Satisfaction check', 'Reorder reminder', 'Unpaid checkout recovery']
+          .map(
+            (x, k) =>
+              '<article class="stack"><div class="row"><h2>' +
+              x +
+              '</h2>' +
+              pill(
+                s.enabled[k] ? 'Enabled' : 'Off',
+                s.enabled[k] ? 'green' : '',
+              ) +
+              btn(s.enabled[k] ? 'Disable' : 'Enable', 'toggle:' + k, 'push') +
+              '</div><p>' +
+              [
+                '3 days after fulfillment',
+                '7 days before estimated replenishment',
+                '24 hours after checkout',
+              ][k] +
+              ' · ' +
+              s.customers.filter((c) => {
+                const d = due(s, c)
+                return d.ready && d.kind === k
+              }).length +
+              ' eligible</p></article>',
+          )
+          .join('') +
+        '<p>Runs every minute while open on the server. Requires consent and Autopilot. At most one reminder per customer per day.</p>'
+      )
+    case 'AI Agent':
+      return agentScreen()
+    default:
+      return (
+        '<article class="stack"><div class="row"><h2>Global Autopilot</h2><button type="button" role="switch" aria-label="Global Autopilot" aria-checked="' +
+        s.globalAutopilot +
+        '" class="master-switch push" data-do="globalAutopilot"><span></span>' +
+        (s.globalAutopilot ? 'On' : 'Off') +
+        '</button></div><p>' +
+        (s.globalAutopilot
+          ? 'Autopilot chats can reply automatically.'
+          : 'Automatic replies and reminders are paused for all chats.') +
+        '</p><p>Turning this off pauses automatic replies and scheduled reminders for existing and new chats. Manual messages and Copilot drafts remain available. Turning it back on preserves individual chat modes.</p></article>' +
+        '<article class="stack"><h2>Connections</h2><p>Evolution API · ' +
+        (s.demo
+          ? 'Simulated'
+          : s.connected
+            ? 'Configured'
+            : 'Missing settings') +
+        '</p>' +
+        (s.demo
+          ? ''
+          : '<div class="row">' +
+            btn('Check connection', 'status') +
+            btn('Link WhatsApp', 'pair', 'primary') +
+            '</div><div id="connection" aria-live="polite"></div>') +
+        '<p>Checkout · ' +
+        (s.demo
+          ? 'Simulated payment'
+          : s.checkout
+            ? 'External adapter'
+            : 'Not configured') +
+        '</p><p>Agent · ' +
+        h(s.providers.find((p) => p.id === s.agent.provider).name) +
+        '</p><hr>Configure server credentials outside the browser. See README.md.</article>'
+      )
+  }
+}
+function render() {
+  const extra =
+    page === 'Dashboard'
+      ? '<select aria-label="Period" id="period">' +
+        [7, 30, 90]
+          .map(
+            (x) =>
+              '<option ' +
+              (period === x ? 'selected' : '') +
+              ' value="' +
+              x +
+              '">Last ' +
+              x +
+              ' days</option>',
+          )
+          .join('') +
+        '</select>'
+      : page === 'Products'
+        ? btn('+ Add product', 'product', 'primary')
+        : page === 'Automations'
+          ? btn('Run now', 'run')
+          : ''
+  root.innerHTML =
+    '<aside><div class="logo"><i>' +
+    icon(5) +
+    '</i>Bloom</div>' +
+    pages
+      .map(
+        (x, i) =>
+          (i === 0
+            ? '<small>WORKSPACE</small>'
+            : i === 5
+              ? '<small>MANAGEMENT</small>'
+              : '') + btn(icon(i) + x, 'nav:' + x, x === page ? 'active' : ''),
+      )
+      .join('') +
+    '<footer class="row"><span class="avatar">AD</span><div>Admin<br><small>Sales team</small></div></footer></aside><main><header><form data-action="search"><input name="query" placeholder="Search customers…" value="' +
+    h(search) +
+    '"></form><span class="push">' +
+    (!s.globalAutopilot ? btn('Autopilot off', 'nav:Settings', 'pill') : '') +
+    pill(
+      s.demo ? 'Demo workspace' : 'Live workspace',
+      s.demo ? 'purple' : 'green',
+    ) +
+    '</span>' +
+    btn(icon(9) + 'New customer', 'add', 'primary') +
+    '</header><section><div class="row" style="margin-bottom:20px"><div><h1>' +
+    page +
+    '</h1>' +
+    (page === 'Dashboard'
+      ? '<p>Track sales, returning customers and upcoming reorders.</p>'
+      : '') +
+    '</div><span class="push"></span>' +
+    extra +
+    '</div>' +
+    content() +
+    '</section></main>'
+  const chat = document.querySelector('.chat')
+  if (chat) chat.scrollTop = chat.scrollHeight
+}
+async function refresh() {
+  if (location.pathname.startsWith('/checkout/')) {
+    id = location.pathname.split('/').pop()
+    const o = await api('public', { id })
+    root.innerHTML =
+      '<article class="center">' +
+      pill('Simulated checkout') +
+      '<h1>' +
+      h(o.name) +
+      ' × ' +
+      o.q +
+      '</h1><h2>' +
+      money(o.total) +
+      '</h2><hr>' +
+      (o.paid
+        ? 'Demo payment confirmed'
+        : btn('Simulate payment', 'pay', 'primary')) +
+      '</article>'
+    return
+  }
+  s = await api('state', { unitPricing: true })
+  if (!s) return
+  id ??= s.customers[0]?.id
+  render()
+}
+async function perform(fn) {
+  if (busy) return
+  busy = true
+  try {
+    await fn()
+  } catch (err) {
+    alert(err.message)
+  } finally {
+    busy = false
+  }
+}
+let pairingSession = 0
+async function showWhatsApp(pair) {
+  const panel = document.querySelector('#connection')
+  const session = ++pairingSession
+  const current = () => panel.isConnected && session === pairingSession
+  panel.textContent = 'Checking WhatsApp…'
+  const end = Date.now() + 90000
+  let previous
+  async function update() {
+    if (!current()) return
+    if (Date.now() >= end) {
+      panel.textContent = 'Pairing paused. Click Link WhatsApp for a new code.'
+      return
+    }
+    try {
+      const result = await api('whatsapp', { pair })
+      if (!current() || !result) return
+      if (result.state === 'open') {
+        panel.textContent = 'WhatsApp connected'
+        return
+      }
+      if (!pair) {
+        panel.textContent =
+          'WhatsApp not linked yet. Click Link WhatsApp to start.'
+        return
+      }
+      if (!result.qr) panel.textContent = 'Waiting for a new code…'
+      else if (result.qr !== previous) {
+        const img = new Image()
+        img.alt = 'Private WhatsApp pairing code'
+        img.src = result.qr
+        img.style = 'display:block;max-width:100%;image-rendering:pixelated'
+        panel.textContent =
+          'Open Linked devices → Link a device on your phone. Scan once. This code refreshes automatically.'
+        panel.append(img)
+      }
+      previous = result.qr
+      setTimeout(update, 2500)
+    } catch {
+      if (current())
+        panel.textContent =
+          'Could not refresh the code. Check connection before trying again.'
+    }
+  }
+  await update()
+}
+document.onclick = (e) => {
+  const cmd = e.target.closest('button')?.dataset.do
+  if (!cmd) return
+  perform(async () => {
+    const [a, v] = cmd.split(':')
+    if (a === 'globalAutopilot') {
+      await action({ action: a, enabled: !s.globalAutopilot })
+      return refresh()
+    }
+    if (a === 'forget') {
+      if (
+        !confirm(
+          'Remove the saved key? The active provider will return to local scripts if selected.',
+        )
+      )
+        return
+      await action({ action: 'forget', provider: v })
+      return refresh()
+    }
+    if (a === 'copy') {
+      await navigator.clipboard.writeText(
+        document.querySelector('#prompt').value,
+      )
+      e.target.textContent = 'Copied'
+      return
+    }
+    if (a === 'suggest') {
+      const result = await action({ action: 'suggest' })
+      if (result.prompt) return manualPrompt(result.prompt, true)
+      if (result.human || result.checkout)
+        return alert(
+          result.checkout
+            ? 'Review the cart and use Create checkout.'
+            : 'Human review required.',
+        )
+      document.querySelector('[data-action=send] textarea').value = result.text
+      return
+    }
+    if (a === 'status' || a === 'pair') return showWhatsApp(a === 'pair')
+    if (a === 'close') return dialog.close()
+    if (a === 'add')
+      return modal(
+        'New customer',
+        field('Full name', 'name') +
+          field('WhatsApp number with country code', 'phone'),
+        'add',
+      )
+    if (a === 'product') return editProduct(v)
+    if (a === 'addUnit') {
+      const row = unitRow()
+      dialog.querySelector('#units').append(row)
+      row.querySelector('[name=label]').focus()
+      return
+    }
+    if (a === 'removeUnit' || a === 'clearPhoto') {
+      const row = e.target.closest('.unit-row')
+      if (row.dataset.loading) return
+      if (a === 'clearPhoto') {
+        row.photo = null
+        row.querySelector('.unit-photo').outerHTML = thumbnail({})
+      } else {
+        if (dialog.querySelectorAll('.unit-row').length === 1)
+          throw Error('Keep at least one selling unit.')
+        row.remove()
+      }
+      return
+    }
+    if (a === 'checkout') {
+      const c = client(id)
+      modal(
+        'Send checkout link',
+        '<label>Product and selling unit<select required name="selection">' +
+          s.products
+            .flatMap((p, i) =>
+              p.units.map(
+                (u) =>
+                  '<option value="' +
+                  i +
+                  ':' +
+                  u.id +
+                  '" ' +
+                  (c.cart?.p === i && c.cart.unitId === u.id
+                    ? 'selected '
+                    : '') +
+                  (u.stock && priced(u) ? '' : 'disabled') +
+                  '>' +
+                  h(p.name) +
+                  ' · ' +
+                  h(u.label) +
+                  ' · ' +
+                  money(u.price) +
+                  '</option>',
+              ),
+            )
+            .join('') +
+          '</select></label>' +
+          field('Quantity', 'q', c.cart?.q || 1, 'number') +
+          '<div class="row" id="unit-total"></div><hr>',
+        'checkout',
+      )
+      const form = dialog.querySelector('form')
+      const quantity = form.elements.q
+      quantity.min = 1
+      const preview = () => {
+        const [p, key] = form.elements.selection.value.split(':')
+        const unit = s.products[p]?.units.find((u) => u.id === key)
+        const available = unit?.stock > 0 && priced(unit)
+        form.querySelector('.primary').disabled = !available
+        quantity.max = unit?.stock ?? 0
+        dialog.querySelector('#unit-total').innerHTML = available
+          ? thumbnail(unit) +
+            '<span>' +
+            unit.stock +
+            ' available</span><b class="push">' +
+            money(unit.price * Number(quantity.value)) +
+            '</b>'
+          : 'No available selling units'
+      }
+      form.oninput = preview
+      return preview()
+    }
+    if (a === 'history') {
+      dialog.innerHTML =
+        orders(s.orders.filter((o) => o.customer === id)) +
+        btn('Close', 'close')
+      return dialog.showModal()
+    }
+    if (a === 'nav') {
+      page = v
+      search = ''
+    } else if (a === 'chat') {
+      page = 'Inbox'
+      id = v
+    } else if (a === 'pay') await api('public', { id, pay: true })
+    else {
+      await action({ action: a, mode: v, order: v, k: Number(v) })
+      dialog.close()
+    }
+    await refresh()
+  })
+}
+document.onchange = (e) => {
+  if (e.target.id === 'provider')
+    document.querySelector('#provider-fields').innerHTML = providerFields(
+      e.target.value,
+    )
+  if (e.target.id === 'period') {
+    period = Number(e.target.value)
+    render()
+  }
+}
+document.onsubmit = (e) => {
+  e.preventDefault()
+  const form = e.target
+  perform(async () => {
+    let a = form.dataset.action
+    const b = a.startsWith('product')
+      ? readProduct(form)
+      : Object.fromEntries(new FormData(form))
+    if (a === 'checkout') {
+      if (!b.selection) throw Error('Choose an available unit')
+      ;[b.p, b.unitId] = b.selection.split(':')
+    }
+    if (a === 'paste' || a === 'preview') {
+      if (a === 'paste')
+        document.querySelector('[data-action=send] textarea').value = b.text
+      else document.querySelector('#answer').textContent = b.text
+      return dialog.close()
+    }
+    if (a === 'search') {
+      page = 'Customers'
+      search = b.query
+    } else if (a === 'login') await api('login', b)
+    else {
+      if (a.startsWith('product')) {
+        if (a.length > 7) b.index = Number(a.slice(7))
+        a = 'product'
+      }
+      for (const k of ['price', 'stock', 'days', 'p', 'q'])
+        if (k in b) b[k] = Number(b[k])
+      if (a === 'play')
+        document.querySelector('#answer').textContent = 'Preparing preview…'
+      const r = await action({ ...b, action: a }).catch((err) => {
+        if (a === 'play')
+          document.querySelector('#answer').textContent = 'Preview unavailable'
+        throw err
+      })
+      if (a === 'play') {
+        if (r.prompt) {
+          document.querySelector('#answer').textContent = 'Manual review'
+          return manualPrompt(r.prompt, false)
+        }
+        document.querySelector('#answer').textContent =
+          r.source +
+          ' · ' +
+          (r.human ? 'Human review · ' : '') +
+          (r.reason || r.text || 'Create checkout link')
+        if (r.messages) {
+          const panel = document.querySelector('#answer')
+          panel.replaceChildren()
+          for (const part of r.messages) {
+            const card = document.createElement('div')
+            card.className = 'preview-option'
+            if (part.image) {
+              const img = new Image()
+              img.src = '/images/' + part.image
+              img.alt = 'Selling unit'
+              card.append(img)
+            }
+            card.append(document.createTextNode(part.text))
+            panel.append(card)
+          }
+        } else if (r.image) {
+          const photo = new Image()
+          photo.src = '/images/' + r.image
+          photo.alt = 'Selected selling unit'
+          photo.className = 'chat-product'
+          document.querySelector('#answer').prepend(photo)
+        }
+        return
+      }
+    }
+    dialog.close()
+    await refresh()
+  })
+}
+perform(refresh)
+setInterval(() => {
+  if (
+    s &&
+    !dialog.open &&
+    !document.querySelector('input:focus,textarea:focus') &&
+    page === 'Inbox' &&
+    ![...document.querySelectorAll('input,textarea')].some(
+      (x) => x.value && x.value !== x.defaultValue,
+    )
+  )
+    perform(refresh)
+}, 8000)

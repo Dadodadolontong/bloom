@@ -1,0 +1,85 @@
+name: bloom-crm
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?}
+      POSTGRES_DB: evolution
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "evolution"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.8
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SERVER_URL: http://evolution:8080
+      AUTHENTICATION_API_KEY: ${EVOLUTION_KEY:?}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:${PG_PASSWORD}@postgres:5432/evolution?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: bloom
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://redis:6379/6
+      CACHE_REDIS_PREFIX_KEY: bloom
+      CACHE_LOCAL_ENABLED: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      TELEMETRY_ENABLED: "false"
+      LOG_LEVEL: ERROR,WARN
+      DEL_INSTANCE: "false"
+      QRCODE_LIMIT: "10"
+    volumes:
+      - sessions:/evolution/instances
+  crm:
+    image: node:22-alpine
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node","src/server.mjs"]
+    ports:
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - ./src:/app/src:ro
+      - ./assets:/app/assets:ro
+      - live:/data
+    environment:
+      LIVE: "1"
+      PORT: "4318"
+      BIND_ADDRESS: 0.0.0.0
+      DB_FILE: /data/live.sqlite
+      INSTANCE: bloom
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?}
+      EVOLUTION_URL: http://evolution:8080
+      EVOLUTION_KEY: ${EVOLUTION_KEY:?}
+      HOOK_SECRET: ${HOOK_SECRET:?}
+      CHECKOUT_URL: ${CHECKOUT_URL:-}
+      CHECKOUT_KEY: ${CHECKOUT_KEY:-}
+      MODEL_URL: ${MODEL_URL:-}
+      MODEL_KEY: ${MODEL_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+volumes:
+  pg:
+  sessions:
+  live:

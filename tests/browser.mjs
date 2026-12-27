@@ -1,0 +1,207 @@
+import { chromium } from 'playwright'
+import { spawn } from 'node:child_process'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+const server = spawn(process.execPath, ['src/server.mjs'], {
+  env: {
+    ...process.env,
+    PORT: '44179',
+    DB_FILE: ':memory:',
+    LIVE: '0',
+    ADMIN_PASSWORD: '',
+    MODEL_URL: '',
+  },
+  stdio: ['ignore', 'pipe', 'inherit'],
+})
+let browser
+try {
+  await once(server.stdout, 'data')
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
+  const page = await browser.newPage({ viewport: { width: 1380, height: 900 } })
+  page.on('dialog', async (d) => {
+    console.log(d.message())
+    await d.dismiss()
+  })
+  page.setDefaultTimeout(4000)
+  page.on('pageerror', (e) => console.error(e))
+  const click = (name) =>
+    page.getByRole('button', { name, exact: true }).first().click()
+  await page.goto('http://127.0.0.1:44179')
+  await page.locator('.metric').first().waitFor()
+  if (process.env.PREVIEW) await page.screenshot({ path: process.env.PREVIEW })
+  await click('Open chat →')
+  await click('Autopilot')
+  await page.locator('.pill').filter({ hasText: 'Autopilot' }).waitFor()
+  const simulate = async (text) => {
+    await page.locator('[data-action=simulate] input').fill(text)
+    await click('Simulate inbound')
+  }
+  await simulate('REORDER')
+  await page.getByText(/Reply CONFIRM/).waitFor()
+  await simulate('CONFIRM')
+  const link = await page.locator('.chat a').getAttribute('href')
+  const tab = await browser.newPage()
+  await tab.goto(link)
+  await tab.getByRole('button').click()
+  await tab.getByText('Demo payment confirmed').waitFor()
+  await click('Orders')
+  await click('Mark fulfilled')
+  await page.getByText('Fulfilled', { exact: true }).first().waitFor()
+  await click('Inbox')
+  await click('Take over')
+  await page.locator('.pill').filter({ hasText: 'Human' }).waitFor()
+  const total = await page.locator('.own').count()
+  await simulate('REORDER please')
+  await page.getByText('REORDER please').waitFor()
+  assert.equal(await page.locator('.own').count(), total)
+  await page.route(
+    '**/state',
+    async (route) => {
+      const response = await route.fetch()
+      const data = await response.json()
+      delete data.products[0].units[0].price
+      await route.fulfill({ json: data })
+    },
+    { times: 1 },
+  )
+  await click('Products')
+  await page.getByText('Price unavailable', { exact: true }).waitFor()
+  await click('Edit details')
+  await page.locator('#approved').waitFor()
+  await click('Cancel')
+  const png = await page.locator('.unit-photo').first().screenshot()
+  await click('+ Add product')
+  await page.getByLabel('Product name').fill('Test supplement')
+  const units = page.locator('.unit-row')
+  await units.first().locator('[name=price]').fill('15000')
+  await units.first().locator('[name=stock]').fill('15')
+  await click('+ Add unit')
+  const box = units.nth(1)
+  await box.locator('[name=label]').fill('Box')
+  await box.locator('[name=sachets]').fill('10')
+  await box.locator('[name=price]').fill('50000')
+  await box.locator('[name=stock]').fill('5')
+  await box
+    .locator('[type=file]')
+    .setInputFiles({ name: 'sample.png', mimeType: 'image/png', buffer: png })
+  await box.locator('img').waitFor()
+  const editor = page.locator('#approved')
+  await editor.fill('Verified information')
+  await editor.press('Control+a')
+  await page.getByRole('button', { name: 'bold', exact: true }).click()
+  await editor.locator('b,strong').waitFor()
+  await click('Save product')
+  await page.getByText('Test supplement', { exact: true }).waitFor()
+  await page.reload()
+  await click('Products')
+  const card = page.locator('.product-card').last()
+  assert.equal(
+    await card.locator('.product-copy b, .product-copy strong').innerText(),
+    'Verified information',
+  )
+  assert.equal(await card.locator('tbody tr').count(), 2)
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert(await card.locator('.product-copy').isVisible())
+  assert(
+    await card
+      .locator('.scroll')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  )
+  await page.setViewportSize({ width: 1380, height: 900 })
+  assert.equal(
+    await page.locator('td img.unit-photo').evaluate(async (img) => {
+      await img.decode()
+      return img.naturalWidth > 0
+    }),
+    true,
+  )
+  await page.getByRole('button', { name: 'Edit details' }).last().click()
+  assert.equal(
+    await editor.locator('b,strong').innerText(),
+    'Verified information',
+  )
+  assert.equal(await box.locator('[name=price]').inputValue(), '50000')
+  assert.equal(await box.locator('[name=sachets]').inputValue(), '10')
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert(
+    await page
+      .locator('dialog')
+      .evaluate((d) => d.scrollWidth <= d.clientWidth),
+  )
+  await click('Cancel')
+  await click('Inbox')
+  await click('Create checkout')
+  await page.locator('[name=selection]').selectOption({ index: 5 })
+  await page.locator('#unit-total img').waitFor()
+  assert.match(await page.locator('#unit-total').innerText(), /Rp50.000/)
+  await click('Continue')
+  await page
+    .getByText(/Test supplement · Box × 1/)
+    .first()
+    .waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (const name of [
+    'Dashboard',
+    'Customers',
+    'Products',
+    'Orders',
+    'AI Agent',
+    'Automations',
+    'Settings',
+  ]) {
+    await click(name)
+    await page.getByRole('heading', { name, exact: true }).first().waitFor()
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      name,
+    )
+  }
+  const master = page.getByRole('switch', { name: 'Global Autopilot' })
+  await master.click()
+  await page.locator('[role=switch][aria-checked=false]').waitFor()
+  await page.reload()
+  await click('Autopilot off')
+  assert.equal(await master.getAttribute('aria-checked'), 'false')
+  await master.click()
+  await page.locator('[role=switch][aria-checked=true]').waitFor()
+  await click('AI Agent')
+  await page.locator('#provider').selectOption('subscription')
+  await click('Save settings')
+  await page
+    .locator('.agent-grid .pill')
+    .filter({ hasText: 'subscription' })
+    .waitFor()
+  await click('Preview reply')
+  assert((await page.locator('#prompt').inputValue()).includes('Vitamin C'))
+  await page.locator('dialog [name=text]').fill('Manual reply')
+  await click('Use draft')
+  assert.equal(await page.locator('#answer').textContent(), 'Manual reply')
+  await page.route('**/state', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({
+      json: { ...(await response.json()), demo: false, connected: true },
+    })
+  })
+  let polls = 0
+  await page.route('**/whatsapp', (route) => {
+    polls++
+    return route.fulfill({
+      json:
+        polls === 3
+          ? { state: 'open' }
+          : { state: 'connecting', qr: 'data:image/png;base64,TEST' + polls },
+    })
+  })
+  await click('Settings')
+  await click('Link WhatsApp')
+  for (const n of [1, 2])
+    await page.locator('#connection img[src$="TEST' + n + '"]').waitFor()
+  await page.getByText('WhatsApp connected', { exact: true }).waitFor()
+  assert.equal(await page.locator('#connection img').count(), 0)
+  console.log('Browser checks passed')
+} finally {
+  await browser?.close()
+  server.kill()
+}

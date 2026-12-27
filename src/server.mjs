@@ -1,0 +1,623 @@
+import { createServer } from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { saveProduct, legacyProduct } from './catalog.mjs'
+import {
+  configure,
+  keyStore,
+  options,
+  draft,
+  selectScript,
+  alternatives,
+} from './agent.mjs'
+import {
+  seed,
+  sellingUnit,
+  migrateUnits,
+  orderName,
+  customer,
+  order,
+  pay,
+  fulfill,
+  due,
+  reminder,
+  reply,
+  day,
+} from './core.mjs'
+const e = process.env,
+  demo = e.LIVE !== '1',
+  port = Number(e.PORT || 4317),
+  origin = 'http://127.0.0.1:' + port
+if (!demo && (!e.ADMIN_PASSWORD || !e.HOOK_SECRET || !e.INSTANCE))
+  throw Error('Missing live settings')
+const db = new DatabaseSync(
+  e.DB_FILE || (demo ? 'bloom-demo.sqlite' : 'live.sqlite'),
+)
+db.exec('CREATE TABLE IF NOT EXISTS crm(id INTEGER PRIMARY KEY,data TEXT)')
+const save = () =>
+  db.prepare('INSERT OR REPLACE INTO crm VALUES(1,?)').run(JSON.stringify(s))
+let s =
+  JSON.parse(db.prepare('SELECT data FROM crm').get()?.data || 'null') ||
+  seed(demo)
+if (s.demo !== demo) throw Error('Use separate databases')
+db.exec(
+  'CREATE TABLE IF NOT EXISTS unit_images(id TEXT PRIMARY KEY, data BLOB NOT NULL)',
+)
+migrateUnits(s)
+const keys = keyStore(db, e.ADMIN_PASSWORD)
+s.globalAutopilot ??= true
+s.agent ??= {
+  provider: 'local',
+  model: '',
+  language: 'Automatic',
+  tone: s.tone,
+  copilot: false,
+}
+const pending = new Map()
+save()
+const session = randomUUID()
+async function post(url, body, headers) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!r.ok) throw Error('Provider rejected request')
+  return r.json()
+}
+async function send(c, text, role = 'agent', image) {
+  if (!text?.trim()) throw Error('Empty message')
+  const photo =
+    image &&
+    db.prepare('SELECT data FROM unit_images WHERE id=?').get(image)?.data
+  pending.delete(c.id)
+  const m = {
+    role,
+    image: photo ? image : undefined,
+    text,
+    at: Date.now(),
+    status: demo ? 'Simulated' : 'Unconfirmed',
+  }
+  c.chat.push(m)
+  c.draft = ''
+  save()
+  if (!demo) {
+    try {
+      await post(
+        e.EVOLUTION_URL +
+          (photo ? '/message/sendMedia/' : '/message/sendText/') +
+          encodeURIComponent(e.INSTANCE),
+        photo
+          ? {
+              number: c.phone,
+              mediatype: 'image',
+              mimetype: 'image/jpeg',
+              fileName: 'product.jpg',
+              media: Buffer.from(photo).toString('base64'),
+              caption: text,
+            }
+          : { number: c.phone, text },
+        { apikey: e.EVOLUTION_KEY },
+      )
+      m.status = 'Submitted'
+    } catch {
+      c.mode = 'Human'
+      c.reason = 'Check delivery before retrying'
+      throw Error(c.reason)
+    }
+  }
+}
+async function checkout(c, p, q, unitId) {
+  if (!demo && (!e.CHECKOUT_URL || !e.CHECKOUT_KEY))
+    throw Error('Configure checkout adapter first')
+  const o = order(s, c, p, q, unitId)
+  save()
+  if (demo) o.url = origin + '/checkout/' + o.id
+  else {
+    const r = await post(
+      e.CHECKOUT_URL,
+      {
+        id: o.id,
+        total: o.total,
+        currency: 'IDR',
+        quantity: q,
+        product: s.products[p].name,
+        unit: o.unitLabel,
+        unitId: o.unitId,
+        unitPrice: o.unitPrice,
+      },
+      { Authorization: 'Bearer ' + e.CHECKOUT_KEY },
+    )
+    if (!r.url?.startsWith('https://')) throw Error('Invalid checkout link')
+    o.url = r.url
+  }
+  delete c.cart
+  delete c.choosing
+  return orderName(o) + ' × ' + o.q + ' · Complete your order: ' + o.url
+}
+async function sendOptions(c, answer, ticket, index = 0) {
+  if (
+    pending.get(c.id) !== ticket ||
+    !s.globalAutopilot ||
+    c.mode !== 'Autopilot'
+  )
+    return
+  const messages = answer.messages ?? [answer]
+  const part = messages[index]
+  const product = s.products[answer.productIndex]
+  if (
+    messages.some((m) => m.unitId && !sellingUnit(product, m.unitId)?.stock)
+  ) {
+    pending.delete(c.id)
+    c.mode = 'Human'
+    c.reason = 'Stock changed. Check available options.'
+    save()
+    return
+  }
+  try {
+    await send(c, part.text, 'agent', part.image)
+    if (index + 1 < messages.length) {
+      pending.set(c.id, ticket)
+      setTimeout(
+        () => serial(() => sendOptions(c, answer, ticket, index + 1)),
+        850,
+      )
+    }
+  } finally {
+    save()
+  }
+}
+async function incoming(c, text) {
+  pending.delete(c.id)
+  c.chat.push({ role: 'customer', text, at: Date.now() })
+  const result = await reply(s, c, text)
+  if (result.stop) c.consent = false
+  if (result.pause) c.pause = Date.now() + 7 * day
+  if (c.mode === 'Human') return
+  const auto = c.mode === 'Autopilot'
+  if (auto && !s.globalAutopilot && !result.sensitive) return
+  const choosingOrder =
+    result.chooseUnit &&
+    /\b(reorder|pesan|beli|buy|order|checkout)\b/i.test(text)
+  if (choosingOrder) {
+    c.choosing = result.p
+    delete c.cart
+    if (auto) {
+      const product = s.products[result.p]
+      const units = product.units.filter(
+        (u) => u.stock > 0 && Number.isSafeInteger(u.price) && u.price > 0,
+      )
+      const family = units.filter((u) =>
+        text.toLowerCase().includes(u.label.split('@')[0].trim().toLowerCase()),
+      )
+      if (units.length) {
+        const ticket = Symbol()
+        pending.set(c.id, ticket)
+        return sendOptions(
+          c,
+          alternatives(
+            s,
+            product,
+            family.length ? family : units,
+            s.agent.language !== 'English',
+          ),
+          ticket,
+        )
+      }
+    }
+  }
+  if (
+    (auto ? s.agent.autopilot : s.agent.copilot) &&
+    !result.sensitive &&
+    !result.unavailable &&
+    !choosingOrder &&
+    !result.cart &&
+    !result.checkout &&
+    !result.stop &&
+    !result.pause
+  ) {
+    const ticket = Symbol()
+    pending.set(c.id, ticket)
+    c.draft = ''
+    c.reason = ''
+    const generate = auto ? selectScript : draft
+    generate(s, c, text, e, keys)
+      .catch((err) => ({
+        human: true,
+        text: '',
+        failed: true,
+        reason:
+          err.name === 'TimeoutError'
+            ? 'Provider timed out'
+            : err.message.match(
+                /^Provider returned HTTP \d{3}|^No complete reply/,
+              )?.[0] || 'Model request failed',
+      }))
+      .then((answer) =>
+        serial(async () => {
+          if (
+            pending.get(c.id) !== ticket ||
+            (auto && !s.globalAutopilot) ||
+            c.mode !== (auto ? 'Autopilot' : 'Copilot')
+          )
+            return
+          if (auto && !answer.human) {
+            if (answer.productIndex !== undefined) {
+              c.lastProduct = answer.productIndex
+              delete c.choosing
+            }
+            return sendOptions(c, answer, ticket)
+          }
+          pending.delete(c.id)
+          if (answer.human) c.mode = 'Human'
+          c.reason = answer.failed
+            ? answer.reason + '. Reply manually.'
+            : answer.human
+              ? answer.reason || 'Review customer request'
+              : 'AI draft · review before sending'
+          c.draft = answer.human ? '' : answer.text
+          save()
+        }),
+      )
+      .catch(() => {})
+    return
+  }
+  if (result.human) {
+    c.mode = 'Human'
+    c.reason = 'Review customer request'
+    c.draft = result.text
+    return
+  }
+  if (result.cart) {
+    c.cart = result.cart
+    delete c.choosing
+  }
+  if (c.mode === 'Copilot') {
+    c.draft = result.checkout ? '' : result.text
+    c.reason = result.checkout
+      ? 'Cart confirmed. Use Create checkout to send the link.'
+      : ''
+    return
+  }
+  await send(
+    c,
+    result.checkout
+      ? await checkout(c, result.p, result.q, result.unitId)
+      : result.text,
+    'agent',
+    result.cart
+      ? sellingUnit(s.products[result.cart.p], result.cart.unitId)?.image
+      : undefined,
+  )
+}
+async function run() {
+  if (!s.globalAutopilot) return
+  if (!demo && e.ALLOW_REMINDERS !== '1') return
+  for (const c of s.customers) {
+    const { ready, kind, o } = due(s, c)
+    if (ready && s.enabled[kind] && !pending.has(c.id)) {
+      o.sent.push(kind)
+      c.last = Date.now()
+      try {
+        await send(c, reminder(s, o, kind))
+      } catch {
+        save()
+      }
+    }
+  }
+}
+async function action(b) {
+  const c = s.customers.find((x) => x.id === b.id),
+    o = s.orders.find((x) => x.id === b.order)
+  switch (b.action) {
+    case 'globalAutopilot':
+      if (typeof b.enabled !== 'boolean') throw Error('Choose on or off')
+      s.globalAutopilot = b.enabled
+      if (!b.enabled) {
+        for (const chat of s.customers) {
+          if (chat.mode === 'Autopilot') pending.delete(chat.id)
+        }
+      }
+      break
+    case 'add':
+      if (!/^\d{8,15}$/.test(b.phone))
+        throw Error('Use 8–15 digits with country code')
+      customer(s, b.name, b.phone)
+      break
+    case 'product': {
+      const old = s.products[b.index]?.units ?? []
+      const product = saveProduct(s, b, db)
+      pending.clear()
+      save()
+      for (const u of old)
+        if (
+          u.image &&
+          !product.units.some((x) => x.image === u.image) &&
+          !s.customers.some((x) => x.chat.some((m) => m.image === u.image))
+        )
+          db.prepare('DELETE FROM unit_images WHERE id=?').run(u.image)
+      break
+    }
+    case 'mode':
+      pending.delete(c.id)
+      if (!['Human', 'Autopilot', 'Copilot'].includes(b.mode))
+        throw Error('Unknown mode')
+      c.mode = b.mode
+      c.reason = ''
+      c.draft = ''
+      s.log.push({ id: c.id, mode: c.mode, at: Date.now() })
+      break
+    case 'consent':
+      c.consent = !c.consent
+      break
+    case 'send':
+      await send(c, b.text, 'staff')
+      break
+    case 'simulate':
+      if (!demo) throw Error('Demo only')
+      await incoming(c, b.text)
+      break
+    case 'agent':
+      s.agent = configure(b, e, keys)
+      pending.clear()
+      break
+    case 'forget':
+      keys.remove(b.provider)
+      if (s.agent.provider === b.provider) {
+        s.agent.provider = 'local'
+        s.agent.copilot = false
+        s.agent.autopilot = false
+        s.agent.model = ''
+        pending.clear()
+      }
+      break
+    case 'play': {
+      if (s.agent.autopilot && b.preview === 'auto') {
+        const client = c || { id: 'sample', chat: [] }
+        const rules = await reply(s, client, b.text)
+        if (
+          rules.sensitive ||
+          rules.unavailable ||
+          rules.stop ||
+          rules.pause ||
+          rules.cart ||
+          rules.checkout ||
+          (rules.chooseUnit &&
+            /\b(reorder|pesan|beli|buy|order|checkout)\b/i.test(b.text))
+        )
+          return { ...rules, source: 'Sales rules' }
+        return {
+          ...(await selectScript(s, client, b.text, e, keys)),
+          source: s.agent.model,
+        }
+      }
+      return await draft(s, c || { id: 'sample', chat: [] }, b.text, e, keys)
+    }
+    case 'suggest': {
+      const text = c.chat.findLast((m) => m.role === 'customer')?.text
+      if (!text) throw Error('No customer message yet')
+      return await draft(s, c, text, e, keys)
+    }
+    case 'checkout':
+      await send(c, await checkout(c, b.p, b.q, b.unitId), 'staff')
+      break
+    case 'fulfill':
+      fulfill(o)
+      break
+    case 'cancel':
+      if (o.paid || o.cancelled || !demo) throw Error('Cannot cancel')
+      o.cancelled = true
+      sellingUnit(s.products[o.p], o.unitId).stock += o.q
+      break
+    case 'toggle':
+      if (!demo && e.ALLOW_REMINDERS !== '1')
+        throw Error('Live outreach disabled in server configuration')
+      s.enabled[b.k] = !s.enabled[b.k]
+      break
+    case 'run':
+      await run()
+      break
+    default:
+      throw Error('Unknown action')
+  }
+}
+let queue = Promise.resolve()
+function serial(fn) {
+  const task = queue.then(fn)
+  queue = task.catch(() => {})
+  return task
+}
+setInterval(
+  () =>
+    serial(async () => {
+      await run()
+      save()
+    }),
+  60000,
+)
+createServer(async (req, res) => {
+  function out(data, status = 200, type = 'application/json') {
+    res.writeHead(status, {
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy':
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+    })
+    res.end(type === 'application/json' ? JSON.stringify(data) : data)
+  }
+  try {
+    const path = req.url
+    if (req.method === 'GET' && /^\/images\/[a-f0-9-]{36}$/.test(path)) {
+      if (
+        e.ADMIN_PASSWORD &&
+        !req.headers.cookie?.split('; ').includes('crm=' + session)
+      )
+        return out({}, 401)
+      const image = db
+        .prepare('SELECT data FROM unit_images WHERE id=?')
+        .get(path.slice(8))
+      return image ? out(image.data, 200, 'image/jpeg') : out({}, 404)
+    }
+    if (
+      ['/', '/app.js', '/style.css', '/core.mjs'].includes(path) ||
+      path.startsWith('/checkout/')
+    ) {
+      const file =
+        path === '/core.mjs'
+          ? 'src/core.mjs'
+          : path === '/app.js' || path === '/style.css'
+            ? 'assets' + path
+            : 'assets/index.html'
+      return out(
+        readFileSync(file),
+        200,
+        file.endsWith('html')
+          ? 'text/html; charset=utf-8'
+          : file.endsWith('css')
+            ? 'text/css'
+            : 'text/javascript',
+      )
+    }
+    if (
+      req.method !== 'POST' ||
+      req.headers['content-type']?.split(';')[0] !== 'application/json'
+    )
+      return out({}, 404)
+    let raw = ''
+    req.setEncoding('utf8')
+    for await (const part of req) {
+      raw += part
+      if (raw.length > (path === '/action' ? 12000000 : 500000))
+        throw Error('Upload too large. Save fewer images at once.')
+    }
+    const b = JSON.parse(raw)
+    await serial(async () => {
+      try {
+        if (path === '/evolution' || path === '/payment') {
+          if (demo || req.headers.authorization !== 'Bearer ' + e.HOOK_SECRET)
+            return out({}, 403)
+          if (path === '/payment') {
+            const o = s.orders.find((x) => x.id === b.id)
+            if (
+              !o ||
+              b.total !== o.total ||
+              b.currency !== 'IDR' ||
+              b.status !== 'paid'
+            )
+              throw Error('Invalid payment')
+            pay(s, o)
+          } else {
+            const d = b.data,
+              k = d?.key,
+              jid = [k?.remoteJid, k?.remoteJidAlt, d?.senderPn].find((x) =>
+                /^\d+@s\.whatsapp\.net$/.test(x),
+              ),
+              phone = jid?.split('@')[0],
+              text =
+                d?.message?.conversation ||
+                d?.message?.extendedTextMessage?.text
+            if (
+              b.instance !== e.INSTANCE ||
+              b.event !== 'messages.upsert' ||
+              !k?.id ||
+              k.fromMe ||
+              !jid ||
+              !/@(s\.whatsapp\.net|lid)$/.test(k.remoteJid) ||
+              s.seen.includes(k.id)
+            )
+              return out({})
+            const c =
+              s.customers.find((x) => x.phone === phone) ||
+              customer(s, d.pushName || b.pushName || phone, phone)
+            s.seen.push(k.id)
+            try {
+              await incoming(c, text || '[Unsupported attachment]')
+            } catch {
+              c.mode = 'Human'
+              c.reason = 'Integration failure. Review thread.'
+            }
+          }
+          return out({})
+        }
+        if (
+          req.headers.host !== '127.0.0.1:' + port ||
+          req.headers.origin !== origin
+        )
+          return out({}, 403)
+        if (path === '/public' && demo) {
+          const o = s.orders.find((x) => x.id === b.id)
+          if (!o || o.cancelled) throw Error('Checkout unavailable')
+          if (b.pay) pay(s, o)
+          return out({
+            name: orderName(o),
+            total: o.total,
+            q: o.q,
+            paid: o.paid,
+          })
+        }
+        if (
+          path === '/login' &&
+          e.ADMIN_PASSWORD &&
+          b.password === e.ADMIN_PASSWORD
+        ) {
+          res.setHeader(
+            'Set-Cookie',
+            'crm=' + session + '; HttpOnly; SameSite=Strict; Path=/',
+          )
+          return out({})
+        }
+        if (
+          e.ADMIN_PASSWORD &&
+          !req.headers.cookie?.split('; ').includes('crm=' + session)
+        )
+          return out({}, 401)
+        if (path === '/whatsapp' && !demo) {
+          const get = async (route) => {
+            const r = await fetch(
+              e.EVOLUTION_URL +
+                '/instance/' +
+                route +
+                '/' +
+                encodeURIComponent(e.INSTANCE),
+              {
+                headers: { apikey: e.EVOLUTION_KEY },
+                signal: AbortSignal.timeout(12000),
+              },
+            )
+            if (!r.ok)
+              throw Error('Evolution API unavailable (' + r.status + ')')
+            return r.json()
+          }
+          const state = (await get('connectionState')).instance.state
+          if (!b.pair || state === 'open') return out({ state })
+          const qr = (await get('connect')).base64
+          return out({
+            state,
+            qr: qr?.startsWith('data:image/png;base64,') ? qr : null,
+          })
+        }
+        if (path === '/state')
+          return out({
+            ...s,
+            products: b.unitPricing
+              ? s.products
+              : s.products.map(legacyProduct),
+            providers: options(e, keys),
+            generating: Array.from(pending.keys()),
+            checkout: !!e.CHECKOUT_URL && !!e.CHECKOUT_KEY,
+            connected: !!e.EVOLUTION_URL && !!e.EVOLUTION_KEY,
+          })
+        if (path === '/action') return out((await action(b)) || {})
+        return out({}, 404)
+      } finally {
+        save()
+      }
+    })
+  } catch (err) {
+    out({ error: err.message }, 400)
+  }
+}).listen(port, e.BIND_ADDRESS || '127.0.0.1', () => console.log(origin))

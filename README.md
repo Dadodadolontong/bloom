@@ -1,0 +1,118 @@
+# Bloom Sales CRM
+
+## Installed WhatsApp stack on Windows
+
+Open [Bloom connected workspace](http://127.0.0.1:4318). The separate demo on 4317 cannot send WhatsApp messages. Docker Desktop must be running. The connected workspace uses a dedicated SQLite volume, Evolution API v2.3.8, PostgreSQL 16 and Redis 7. Only Bloom is published, on Windows loopback. Evolution, PostgreSQL and Redis stay inside the Compose network.
+
+1. Sign in with the value of ADMIN_PASSWORD from the private .env.bloom file. To copy only the password in PowerShell, run the following from the project directory.
+
+   ```powershell
+   ((Get-Content .env.bloom | Where-Object { $_ -like 'ADMIN_PASSWORD=*' }) -split '=',2)[1] | Set-Clipboard
+   ```
+
+2. In Settings choose Link WhatsApp. On a dedicated test phone open WhatsApp, Linked devices, Link a device. Scan the QR directly on the screen. Request a new one if it expires. Never share the QR, session files, credentials or raw Docker logs.
+3. Click Check connection. Wait for WhatsApp connected. This setup uses the Baileys linked-device connection, not a Meta Cloud API account. Linking allows the service to receive and store messages and send as that number.
+4. Send a short greeting from a separate test phone. New live conversations default to Autopilot and can reply immediately. Verify one reply on the other phone. Choose Take over to pause automatic replies or Copilot for drafts. The selected mode persists for that conversation. Demo contacts start in Copilot.
+5. To disconnect, revoke the linked session on the phone. Stop the stack if needed. The connected catalog starts empty. Add approved products before testing product replies. External checkout and model keys are optional settings in .env.bloom. This Compose setup leaves live automated reminders off.
+
+### Operations
+
+Run in PowerShell from the repository root. Only generate secrets on a new installation. The generator refuses to overwrite the existing file. Keep it backed up securely with the corresponding data volumes. The bootstrap command configures the dedicated bloom instance and replaces its webhook settings.
+
+```powershell
+if (-not (Test-Path .env.bloom)) { node src/configure.mjs }
+docker compose --env-file .env.bloom up -d
+docker compose --env-file .env.bloom ps
+# After Evolution finishes database migrations
+docker compose --env-file .env.bloom exec -T crm node src/provision.mjs
+```
+
+Use `docker compose --env-file .env.bloom stop` to pause the stack and `docker compose --env-file .env.bloom start` to resume. Use `up -d` to apply changed environment values. Do not delete volumes. The source directories are mounted read-only. Restart the crm service after server code edits. Changes to the admin password require recreating the crm container with the updated environment.
+
+For an expired QR, use Link WhatsApp again. If Evolution is unavailable, check container status and allow startup migrations to finish. If inbound messages are missing, verify the connection and rerun provisioning. The webhook is internal and expects direct text messages with a phone JID or a phone alternate for a linked identity. Groups, status updates, outbound echoes and identities without a resolved number are ignored.
+
+## Products and selling units
+
+Use Products → Add product or Edit details. Each unit has a unique label within its product, an IDR price, independent stock, a replenishment interval and an optional photo. A box sale deducts one box. It does not automatically convert bottles to boxes. Existing products migrate to Bottle. Add a second option with Add unit. Enter Sachets for each pack, or use a label such as Value pack @10 sachet. Leave blank for other units. The best-value recommendation requires counts for every offered unit and compares exact prices before rounding for display. Click the image to replace it or Clear to remove it. JPEG, PNG and WebP uploads up to 12 MB are resized to at most 1024 pixels and saved as JPEG in SQLite. The selected image is sent to WhatsApp through Evolution as a JPEG with a caption. Image bytes are never included in model prompts. A missing image falls back to text. Prior sent images remain in chat history.
+
+Approved information is shared across the product. Use bold, italic, underline and lists. Paste inserts plain text. Autopilot uses the full plain text of the selected product. Identify pack-specific differences. Copilot and manual prompts include the full approved information across the catalog. Review the selected unit before checkout. Orders retain the unit label, price and interval at purchase. The checkout adapter receives unit, unitId and unitPrice in addition to the other order fields. Test independently with `node --test tests/catalog.test.mjs`.
+
+## Sales assistant
+
+Settings → Global Autopilot pauses automatic WhatsApp replies and scheduled reminders across all conversations. It starts on. Switching it off leaves manual sends and Copilot drafts available. Re-enabling it applies to future messages and eligible reminders. Messages received during the pause are not replayed. Human takeovers remain in effect.
+
+Open AI Agent and choose a provider. The default is local scripts. With an API provider, enter the exact model ID from that provider and a key, then save. The authenticated workspace stores saved API keys encrypted in SQLite using the operator password. Re-enter keys after a password change. Remove saved credentials in the provider panel. Server environment keys remain available until removed from the environment. Keep keys out of the tone and model fields.
+
+| Provider | Access |
+| --- | --- |
+| OpenAI | Responses API with OPENAI_API_KEY or a saved API key |
+| Claude | Messages API with ANTHROPIC_API_KEY or a saved API key |
+| OpenRouter | Chat completions with OPENROUTER_API_KEY or a saved API key |
+| Hugging Face | Inference Providers with HF_TOKEN or a saved token. Subscription credits may cover requests. Check quotas and billing before enabling automatic use. |
+| Custom | Configure MODEL_URL and MODEL_KEY server-side, then choose the model in Bloom. Use a trusted HTTPS chat completions endpoint. |
+| Manual subscription | Review and copy a prompt into ChatGPT or Claude and paste the answer back. No subscription credentials go to Bloom. |
+
+Start with a synthetic question and no customer history in Playground. API previews can incur charges. Add approved products first. Test the model in your preferred language. Use Suggest reply on a conversation for a one-off draft. Copilot automation generates drafts for review. Autopilot product answers use up to three provider requests for selection, writing and review. Bloom inserts prices from stock records, then sends the answer in Autopilot threads. A general pack inquiry sends each relevant in-stock unit in ascending total price order, 850 ms apart. Each caption includes the pack price and, where available, the price per sachet. A specific pack request uses only its own photo and price. Missing photos fall back to text. New incoming messages, takeover or switching off global Autopilot cancel remaining sends. Try Autopilot preview in the playground without sending a WhatsApp message. Both options start off. Local rules handle carts, confirmations, opt-outs and recognized sensitive questions. A missing or invalid model response during automatic processing hands the thread to staff.
+
+Each model request can include the latest customer message, up to six previous messages, four paid purchases and up to 60 available products. Contact fields are omitted and common identifiers are masked in chat text. Free text can still identify customers or contain health information. Check privacy requirements before using real records. Review manual prompts before copying. Test with `node --test tests/agent.test.mjs` and `node --test tests/integration.test.mjs`.
+
+## Standalone demo
+
+Local single-operator pilot for supplement reorders. Requires Node.js 22.22.2 with npm. Node's built-in SQLite driver emits an experimental warning. No compilation or separate release build is needed. The browser test requires Microsoft Edge.
+
+## Start in PowerShell
+
+```powershell
+npm.cmd ci
+npm.cmd start
+```
+
+Visit http://127.0.0.1:4317 using the numeric address. Stop with Ctrl+C. The runtime uses only Node built-ins. Use one process per database. Demo records persist in bloom-demo.sqlite. Do not put customer data in the demo.
+
+## Try the workflow
+
+1. Open Rina Putri from Dashboard and select Autopilot. Demo customers have simulated consent.
+2. In Automations enable Reorder reminder and click Run now. The scheduler also checks every minute.
+3. In Inbox select Rina. Simulate REORDER followed by CONFIRM as separate inbound messages.
+4. Open the link in the thread, simulate payment, then open Orders and mark the paid order fulfilled. The next estimated reorder follows the catalog interval times the quantity.
+5. Take over in Inbox. Simulate another message and verify there is no automatic response. Return to Copilot for drafts or Autopilot for automatic replies. STOP disables outreach and LATER pauses it for seven days.
+
+The dashboard shows all-time buyers with at least two paid orders divided by all buyers. The period selector affects revenue and order counts. Bar labels mark the end of each interval. The pilot tracks the latest order per customer and one product per checkout.
+
+## Development checks
+
+```powershell
+npm.cmd test
+node --test tests/core.test.mjs
+node --test tests/integration.test.mjs
+npm.cmd run browser
+npm.cmd run lint
+npm.cmd run format
+```
+
+Tests use synthetic records, in-memory databases, loopback mock services and ports 44178 and 44179. The browser test runs headless.
+
+## Connecting a staging instance
+
+Use a private .env file in the project root. Restart after changes. Never commit tokens or SQLite files. Set ADMIN_PASSWORD even in demo if the machine is shared. Live mode starts with an empty live.sqlite and requires a password. The operator UI is loopback-only. Expose only the two callback paths through a trusted HTTPS gateway.
+
+| Variable | Meaning |
+| --- | --- |
+| LIVE | Set to 1 only for a connected environment. Sends can reach real numbers. |
+| ADMIN_PASSWORD | Strong unique operator password |
+| EVOLUTION_URL, EVOLUTION_KEY, INSTANCE | Evolution API base URL without trailing slash, API key and instance name |
+| HOOK_SECRET | Long random bearer token for trusted callback gateways |
+| CHECKOUT_URL, CHECKOUT_KEY | HTTPS checkout adapter endpoint and bearer token |
+| MODEL_URL, MODEL_KEY | Optional custom chat completions endpoint and token. Select a provider and enter the model ID in AI Agent. |
+| ALLOW_REMINDERS | Live proactive sends disabled unless set to 1. Only enable after validating outreach permissions, timing and provider template requirements. |
+| PORT, DB_FILE | Optional local port and database overrides |
+
+Configure Evolution or a gateway to POST JSON to /evolution with Authorization set to Bearer followed by HOOK_SECRET. Expect instance, event messages.upsert, data.key.id, data.key.remoteJid and data.message.conversation or extendedTextMessage.text. Only direct s.whatsapp.net chats are handled. Outbound requests use POST /message/sendText/{instance} for text and /message/sendMedia/{instance} for image captions. Verify the exact schema with the installed version. No outbound template support or delivery receipt tracking is included.
+
+A payment provider adapter must accept POST JSON with id, total, currency (IDR), product and quantity, returning an HTTPS url. Verify provider signatures on the adapter before it posts id, status paid, total and currency to /payment with the gateway bearer token. Never forward unverified payment events. Failed checkouts reserve stock until reconciled manually. No live refunds, expiration handling or payment provider is bundled.
+
+## Pilot limits
+
+Model drafts can be inaccurate and keyword escalation is incomplete. Review catalog claims and supervise conversations in Copilot first. Only the CRM's takeover button pauses the agent. Sending from a separate phone does not switch modes.
+
+Before production, add individual staff accounts, access controls, backup and restore procedures, provider-specific consent and template enforcement, reconciliation for uncertain sends, and tests against controlled staging accounts. The app serializes requests and stores one SQLite state document for small pilots. The product plan in PLAN.md includes future work.

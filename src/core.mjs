@@ -1,0 +1,360 @@
+export const day = 86400000
+export function sachetCount(u) {
+  const n =
+    u.sachets ?? Number(u.label?.match(/\b(\d+)\s*(?:sachets?|saset)\b/i)?.[1])
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+export function sachetRate(u) {
+  const count = sachetCount(u)
+  if (!count || !priced(u)) return ''
+  const rate = u.price / count
+  return (
+    (Number.isInteger(rate) ? '' : '≈ ') + money(Math.round(rate)) + '/sachet'
+  )
+}
+export const money = (n) =>
+  Number.isFinite(n) ? 'Rp' + n.toLocaleString('id-ID') : 'Price unavailable'
+export const priced = (unit) =>
+  Number.isSafeInteger(unit?.price) && unit.price > 0
+export function migrateUnits(s) {
+  for (const p of s.products) {
+    if (p.units) continue
+    p.units = [
+      {
+        id: 'bottle',
+        label: 'Bottle',
+        price: p.price,
+        stock: p.stock,
+        days: p.days,
+      },
+    ]
+    delete p.price
+    delete p.stock
+    delete p.days
+  }
+  for (const o of s.orders) {
+    if (o.unitId) continue
+    const p = s.products[o.p],
+      u = p.units[0]
+    Object.assign(o, {
+      unitId: u.id,
+      unitLabel: u.label,
+      unitPrice: o.total / o.q,
+      days: u.days,
+      productName: p.name,
+    })
+  }
+  for (const c of s.customers) {
+    if (c.cart && !c.cart.unitId)
+      c.cart.unitId = s.products[c.cart.p].units[0].id
+  }
+  return s
+}
+export const orderName = (o) => o.productName + ' · ' + o.unitLabel
+export function sellingUnit(product, id) {
+  return id
+    ? product.units.find((u) => u.id === id)
+    : product.units.length === 1
+      ? product.units[0]
+      : undefined
+}
+export function seed(demo) {
+  const products = demo
+    ? ['Vitamin C', 'Omega 3', 'Magnesium', 'Vitamin D3'].map((name, i) => ({
+        name,
+        price: [150000, 210000, 185000, 120000][i],
+        stock: 100,
+        days: 30,
+        info: '30 capsules per bottle. Follow package instructions.',
+      }))
+    : []
+  const s = {
+    products,
+    customers: [],
+    orders: [],
+    enabled: [false, false, false],
+    seen: [],
+    log: [],
+    tone: 'Friendly, concise and helpful',
+    demo,
+  }
+  migrateUnits(s)
+  if (demo)
+    'Rina Putri,Andi Wijaya,Sofia Tan,Dimas Putra,Maya Lestari,Budi Santoso,Nadia Sari,Fajar Adi,Lina Dewi,Arif Yusuf,Tara Lim,Rafi Ali'
+      .split(',')
+      .forEach((name, i) => {
+        const c = customer(s, name, 'demo-' + i)
+        c.consent = true
+        c.chat.push({
+          role: 'customer',
+          text: 'How much is ' + products[i % 4].name + '?',
+          at: Date.now() - day,
+        })
+        const histories = [
+          [78, 34],
+          [122, 58],
+          [96, 29],
+          [85, 26],
+          [65, 24],
+          [81, 17, 6],
+          [70, 12, 2],
+          [21],
+          [9],
+          [3],
+          [],
+          [],
+        ]
+        for (const age of histories[i]) {
+          const o = order(s, c, i % 4, 1 + (i % 2))
+          o.at = Date.now() - age * day
+          pay(s, o, o.at)
+          fulfill(o, o.at)
+        }
+      })
+  return s
+}
+export function customer(s, name, phone) {
+  if (!name.trim() || s.customers.some((c) => c.phone === phone))
+    throw Error('Enter a name and unique number')
+  const c = {
+    name,
+    phone,
+    id: crypto.randomUUID(),
+    mode: s.demo ? 'Copilot' : 'Autopilot',
+    consent: false,
+    chat: [],
+    pause: 0,
+  }
+  s.customers.push(c)
+  return c
+}
+export function order(s, c, p, q, unitId) {
+  const product = s.products[p]
+  const item = product && sellingUnit(product, unitId)
+  if (!priced(item) || !Number.isInteger(q) || q < 1 || q > item.stock)
+    throw Error('Check quantity and stock')
+  if (!Number.isSafeInteger(item.price * q)) throw Error('Invalid total')
+  item.stock -= q
+  const o = {
+    id: crypto.randomUUID(),
+    customer: c.id,
+    p,
+    q,
+    productName: product.name,
+    unitId: item.id,
+    unitLabel: item.label,
+    unitPrice: item.price,
+    days: item.days,
+    total: item.price * q,
+    at: Date.now(),
+    sent: [],
+  }
+  s.orders.unshift(o)
+  return o
+}
+export function pay(s, o, time = Date.now()) {
+  if (!o || o.cancelled) throw Error('Invalid order')
+  if (!o.paid) o.paid = time
+}
+export function fulfill(o, time = Date.now()) {
+  if (!o.paid) throw Error('Payment required')
+  o.fulfilled ??= time
+}
+export function due(s, c, now = Date.now()) {
+  const list = s.orders
+    .filter((o) => o.customer === c.id && !o.cancelled)
+    .sort((a, b) => b.at - a.at)
+  const o = list[0]
+  if (!o) return {}
+  const date = o.fulfilled ? o.fulfilled + o.days * o.q * day : undefined
+  const kind =
+    !o.paid && o.url && now - o.at >= day
+      ? 2
+      : date && now >= date - 7 * day
+        ? 1
+        : date && now - o.fulfilled >= 3 * day
+          ? 0
+          : -1
+  return {
+    o,
+    date,
+    kind,
+    ready:
+      s.globalAutopilot !== false &&
+      kind >= 0 &&
+      !o.sent.includes(kind) &&
+      c.consent &&
+      c.mode === 'Autopilot' &&
+      now >= c.pause &&
+      now - (c.last || 0) >= day &&
+      !!sellingUnit(s.products[o.p], o.unitId)?.stock,
+  }
+}
+export function reminder(s, o, k) {
+  const name = orderName(o)
+  return (
+    [
+      'How did your ' +
+        name +
+        ' order arrive? Is there anything we can help with?',
+      'Running low on ' + name + '? Reply REORDER to review your next order.',
+      'Still interested in ' + name + '? Your checkout link is ' + o.url,
+    ][k] + ' Reply STOP to opt out.'
+  )
+}
+export async function reply(s, c, text) {
+  const t = text.toLowerCase()
+  if (/\b(stop|unsubscribe|berhenti)\b/.test(t))
+    return { stop: true, text: 'Reminders stopped.' }
+  if (
+    /doctor|dokter|medical|pregnan|obat|hamil|dose|dosage|dosis|pain|sakit|allerg|alergi|side effect|medication|disease|cure|child|nursing|symptom|safe|diabet|kidney|heart|blood|interact|breastfeed|\baman\b|efek samping|menyusui|anak|ginjal|jantung|darah|sembuh/.test(
+      t,
+    )
+  )
+    return {
+      human: true,
+      sensitive: true,
+      text: 'Please consult a qualified healthcare professional. Our team will follow up.',
+    }
+  if (
+    /human|staff|agent|admin|complaint|refund|angry|kecewa|problem|damaged|komplain|rusak|manusia|keluhan/.test(
+      t,
+    )
+  )
+    return { human: true, sensitive: true, text: 'I’ll pass this to our team.' }
+  if (/later|snooze|nanti/.test(t))
+    return { pause: true, text: 'Reminders paused for 7 days.' }
+  const matches = s.products.filter((p) => t.includes(p.name.toLowerCase()))
+  if (matches.length > 1)
+    return {
+      text:
+        matches.map((p) => p.name + ' · ' + priceList(p)).join(' / ') +
+        ' Which product would you prefer?',
+    }
+  const index = s.products.findIndex((p) => t.includes(p.name.toLowerCase()))
+  const previous = due(s, c).o
+  const p =
+    index >= 0
+      ? index
+      : (c.choosing ?? c.cart?.p ?? c.lastProduct ?? previous?.p)
+  const item = s.products[p]
+  if (!item)
+    return {
+      text:
+        'Which product interests you? ' +
+        s.products.map((x) => x.name).join(', '),
+    }
+  const confirming = /^(confirm|ya|yes|setuju)$/i.test(t.trim()) && c.cart
+  const reordering = /\b(reorder|pesan lagi|beli lagi)\b/.test(t)
+  const last = c.cart?.p === p ? c.cart : previous?.p === p ? previous : null
+  const choices = item.units
+    .map((unit) => {
+      const escaped = unit.label
+        .toLowerCase()
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const pattern =
+        escaped === 'bottle' || escaped === 'botol'
+          ? '(?:bottles?|botol)'
+          : escaped + '(?:es|s)?'
+      return {
+        unit,
+        match: t.match(
+          new RegExp(
+            '(?:^|\\s)(?:(\\d+)\\s*)?' + pattern + '(?=$|[\\s.,!?])',
+            'u',
+          ),
+        ),
+      }
+    })
+    .filter((x) => x.match)
+  const exact = choices.filter((x) => x.match[0].trim() === t.trim())
+  const selected =
+    choices.length === 1 ? choices[0] : exact.length === 1 ? exact[0] : null
+  if (
+    index < 0 &&
+    !confirming &&
+    !reordering &&
+    !choices.length &&
+    !/\b(price|harga|buy|beli|order|pesan|checkout|info|mahal)\b/.test(t) &&
+    item.units.length > 1
+  )
+    return { text: 'Which product interests you?' }
+  const unit = sellingUnit(
+    item,
+    confirming
+      ? c.cart.unitId
+      : (selected?.unit.id ?? (reordering ? last?.unitId : undefined)),
+  )
+  if (!unit || (choices.length > 1 && !selected))
+    return {
+      text:
+        item.name + ' · ' + priceList(item) + '. Pilih satuan / Choose a unit.',
+      chooseUnit: true,
+      p,
+    }
+  if (!unit.stock || !priced(unit))
+    return {
+      human: true,
+      unavailable: true,
+      text:
+        item.name + ' · ' + unit.label + ' is unavailable. Our team can help.',
+    }
+  const q = Number(
+    selected?.match[1] ??
+      ((reordering || confirming) && last?.unitId === unit.id ? last.q : 1),
+  )
+  if (q > unit.stock || q < 1)
+    return {
+      human: true,
+      unavailable: true,
+      text: 'Our team will check that quantity.',
+    }
+  if (confirming && c.cart.price === unit.price)
+    return { checkout: true, p, q, unitId: unit.id }
+  const summary =
+    item.name +
+    ' · ' +
+    unit.label +
+    ' × ' +
+    q +
+    ' · ' +
+    money(unit.price * q) +
+    '. Reply CONFIRM to get the checkout link.'
+  if (
+    /\b(reorder|buy|checkout|order|pesan|beli)\b/.test(t) ||
+    (selected &&
+      (selected.match[1] || c.choosing === p) &&
+      selected.match[0].trim() === t.trim())
+  )
+    return { cart: { p, q, price: unit.price, unitId: unit.id }, text: summary }
+  const intent = /price|harga|expensive|mahal|cost/.test(t)
+    ? 'price'
+    : /hello|hi\b|halo|info|product/.test(t) || index >= 0
+      ? 'info'
+      : 'human'
+  if (intent === 'human' || !['price', 'info'].includes(intent))
+    return { human: true, text: 'I’ll ask our team to follow up.' }
+  return {
+    text:
+      item.name +
+      ' costs ' +
+      money(unit.price) +
+      ' per ' +
+      unit.label +
+      '. ' +
+      (intent === 'price' ? '' : item.info) +
+      ' Reply BUY ' +
+      item.name +
+      ' 1 ' +
+      unit.label +
+      ' to review the total.',
+  }
+}
+function priceList(product) {
+  return (
+    product.units
+      .filter((u) => u.stock > 0 && priced(u))
+      .map((u) => u.label + ' ' + money(u.price))
+      .join(', ') || 'Out of stock'
+  )
+}

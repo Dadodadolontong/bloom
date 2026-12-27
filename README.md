@@ -265,3 +265,14 @@ Future adapters should map checkout ID, unit, quantity, price, IDR total and dea
 ### Iteration 4 sales review
 
 In demo Evaluation choose Run 100 sales cases as admin. The fixed Sample catalog runs offline. Cases 1–85 cover sales, knowledge, escalation and consent. The remaining 15 cover logistics. Automated matches never grant CS approval. For independent grading, start the demo with ADMIN_PASSWORD configured, create a CS account in Settings and sign in as that reviewer. Review every output in one run. The target is 90 OK out of 100 with zero SALAH. Older custom runs retain their first-30 indicator. Reruns preserve earlier results. Run `node --test tests/iteration4.test.mjs` for price and review checks.
+
+### Rehearsal workspace
+
+In the standalone demo, open Rehearsal. Choose Repeat sale, Delivery retry or Controlled pilot. The workspace generates one buyer or a four-person cohort for each staff account. Time starts at 10:00 WIB on 1 January 2026. The real Inbox, stock, server clock and main pilot report are independent. The guided steps use the local catalog and no external services.
+
+1. Choose Controlled pilot → Request a quote → Confirm checkout → Pay first orders → Confirm delivery. Advance past 48 hours before paying to test expiry instead.
+2. Choose Next event to reach day 22, snooze Ayu, then choose Next event twice. Inspect the control and snooze holds in Activity log. Confirm and pay the reorder, replay payment, then advance 32 days.
+3. Expect 50% and Rp60,000 per treatment buyer versus zero in control. Replay steps to reproduce the same history. Refund the repeat order to return both figures to zero.
+4. Save for review sends a copy to local Evaluation. Reset scenario clears only this staff account's selected scenario after confirmation. In Delivery retry, advance past the supervisor alert, retry and explicitly release the conversation.
+
+Run `node --test tests/rehearsal-clock.test.mjs` and `npm run browser` for the clock and same-cohort walkthrough.

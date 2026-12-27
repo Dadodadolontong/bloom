@@ -35,7 +35,7 @@ export function expire(s, now = Date.now()) {
 export function balance(o) {
   return o.refunded ? 0 : o.total - (o.refundAmount || 0)
 }
-export function reconcile(s, o, b, actor = 'Gateway', now = Date.now()) {
+export function reconcile(s, o, b, actor = 'Gateway', now = Date.now(), draw) {
   if (
     !o ||
     b.currency !== 'IDR' ||
@@ -104,7 +104,7 @@ export function reconcile(s, o, b, actor = 'Gateway', now = Date.now()) {
     }
     delete o.legacyHold
     pay(s, o, now)
-    enroll(s, o)
+    enroll(s, o, draw)
   }
   audit(o, type, actor, reference, amount, now)
   if (o.restocked) o.audit.at(-1).restocked = o.restocked

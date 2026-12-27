@@ -128,6 +128,11 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
     const state = async () => (await api('state')).json()
     assert.equal((await api('public', { event: 'pay' })).status, 404)
     assert.equal(
+      (await api('action', { action: 'rehearse', kind: 'sale', cmd: 'view' }))
+        .status,
+      400,
+    )
+    assert.equal(
       (
         await api('action', {
           action: 'shipment',

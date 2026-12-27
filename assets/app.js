@@ -49,6 +49,7 @@ const pages = [
   'Settings',
   'Response times',
   'Evaluation',
+  'Rehearsal',
 ]
 const icon = (i) =>
   '<svg width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="' +
@@ -1370,8 +1371,111 @@ function productCard(product, index) {
     '</article>'
   )
 }
+let selectedScenario = 'sale',
+  lab
+async function simulateRun(cmd) {
+  lab = await action({
+    action: 'rehearse',
+    kind: selectedScenario,
+    cmd,
+    version: lab?.version,
+    confirmed: cmd === 'reset',
+    days: Number(document.querySelector('#labDays')?.value),
+  })
+}
+function rehearsalPage() {
+  const { now, customers, orders, events, report, step, label, next } = lab
+  const stamp = (t) =>
+    new Date(t).toLocaleString('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+  const button = (name, cmd, style = '') => btn(name, 'rehearse:' + cmd, style)
+  const stats = (r) => [
+    r.mature,
+    r.rate == null ? 'Pending' : Math.round(r.rate * 100) + '%',
+    r.perBuyer == null ? 'Pending' : money(r.perBuyer),
+  ]
+  return (
+    '<article class="stack" data-version="' +
+    lab.version +
+    '"><div class="row">' +
+    [
+      ['sale', 'Repeat sale'],
+      ['retry', 'Delivery retry'],
+      ['pilot', 'Controlled pilot'],
+    ]
+      .map(([k, v]) => btn(v, 'scenario:' + k, k === lab.kind ? 'primary' : ''))
+      .join('') +
+    '</div><p>Isolated demo · ' +
+    customers.length +
+    ' synthetic buyers · No external messages. Each scenario saves its own progress.</p><div class="row">' +
+    pill(stamp(now) + ' WIB', 'purple') +
+    pill(lab.products[0].units[0].stock + ' boxes remaining') +
+    (lab.locked ? pill('Locked to staff') : '') +
+    '</div><div class="row">' +
+    (label
+      ? button(label, step, 'primary')
+      : step === 'wait'
+        ? button('Snooze Ayu for 7 days', 'snooze')
+        : 'Reversal complete') +
+    (next ? button('Next event · ' + stamp(next), 'next') : '') +
+    '<label>Days <input type="number" min="1" max="90" id="labDays" value="7" style="width:5rem"></label>' +
+    button('Advance', 'advance') +
+    '</div><p>' +
+    (step === 'wait'
+      ? 'Jump to day 22, snooze Ayu, then advance past the reminder and pause. '
+      : step === 'pay' || step === 'second'
+        ? 'Pay within 48 hours or advance to exercise expiry. '
+        : '') +
+    'Advance 60 days after the first payment to see mature results.</p></article>' +
+    '<article><h2>Buyer activity</h2>' +
+    table(
+      ['Buyer', 'Group', 'Latest order', 'Reminders'],
+      customers.map((c) => {
+        const o = orders.find((x) => x.customer === c.id)
+        return [
+          h(c.name),
+          lab.pilot?.members[c.id]?.arm || '—',
+          o?.refunded
+            ? 'Refunded'
+            : o?.cancelled
+              ? 'Expired'
+              : o?.shipment?.status || (o?.paid ? 'Paid' : o ? 'Pending' : '—'),
+          c.chat.length,
+        ]
+      }),
+    ) +
+    (lab.pilot
+      ? table(
+          ['60-day window', 'Mature', 'Repeat rate', 'Revenue per buyer'],
+          [
+            ['Treatment', ...stats(report.treatment)],
+            ['Control', ...stats(report.control)],
+          ],
+        )
+      : '') +
+    '</article>' +
+    '<article><div class="row"><h2>Activity log</h2>' +
+    (events.length ? button('Save for review', 'capture', 'push') : '') +
+    button('Replay steps', 'reproduce', 'push') +
+    button('Reset scenario', 'reset', 'link') +
+    '</div>' +
+    events
+      .slice()
+      .reverse()
+      .map(
+        (x) => '<p><small>' + stamp(x.at) + '</small> · ' + h(x.text) + '</p>',
+      )
+      .join('') +
+    '</article>'
+  )
+}
 function content() {
   switch (page) {
+    case 'Rehearsal':
+      return rehearsalPage()
     case 'Evaluation':
       return evaluations()
     case 'Response times':
@@ -1472,14 +1576,16 @@ function render() {
     '</i>Bloom</div>' +
     pages
       .map((x, i) =>
-        s.user?.role === 'cs' &&
-        ![
-          'Inbox',
-          'Customers',
-          'Orders',
-          'Response times',
-          'Evaluation',
-        ].includes(x)
+        (x === 'Rehearsal' && !s.demo) ||
+        (s.user?.role === 'cs' &&
+          ![
+            'Inbox',
+            'Customers',
+            'Orders',
+            'Response times',
+            'Evaluation',
+            'Rehearsal',
+          ].includes(x))
           ? ''
           : (i === 0
               ? '<small>WORKSPACE</small>'
@@ -1582,11 +1688,17 @@ async function refresh() {
   }
   if (
     s.user?.role === 'cs' &&
-    !['Inbox', 'Orders', 'Customers', 'Response times', 'Evaluation'].includes(
-      page,
-    )
+    ![
+      'Inbox',
+      'Orders',
+      'Customers',
+      'Response times',
+      'Evaluation',
+      'Rehearsal',
+    ].includes(page)
   )
     page = 'Inbox'
+  if (page === 'Rehearsal') await simulateRun('view')
   if (page === 'Evaluation') {
     const result = await api('evaluation', { runId: activeRun })
     if (!result) return
@@ -1677,6 +1789,24 @@ document.onclick = (e) => {
       await api('logout', {})
       location.reload()
       return
+    }
+    if (a === 'scenario' || a === 'rehearse') {
+      if (v === 'capture') {
+        activeRun = (
+          await action({
+            action: 'rehearse',
+            kind: selectedScenario,
+            version: lab.version,
+            cmd: v,
+          })
+        ).runId
+        page = 'Evaluation'
+        return refresh()
+      }
+      if (a === 'scenario') selectedScenario = v
+      if (v === 'reset' && !confirm('Reset only this rehearsal?')) return
+      await simulateRun(a === 'scenario' ? 'view' : v)
+      return render()
     }
     if (a === 'benchmark') {
       activeRun = (await action({ action: a })).runId
@@ -3128,7 +3258,7 @@ function evaluations() {
             : '') +
           (run.status === 'Complete' &&
           (!run.benchmark || s.user.role === 'cs') &&
-          ['Matched', 'Mismatch'].includes(x.verdict)
+          ['Matched', 'Mismatch', 'Captured'].includes(x.verdict)
             ? btn('Grade response', 'grade:' + x.number)
             : '') +
           '</details>',

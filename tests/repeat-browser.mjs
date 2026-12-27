@@ -115,6 +115,46 @@ export async function rehearse(browser) {
     assert.match((await buyer()).chat.at(-1).text, /Mini.*30.000/)
     await purchase('BUY Sample Mini')
     assert.equal((await state()).orders[0].total, 30000)
+    await page.goto(origin)
+    await click('Rehearsal')
+    await click('Controlled pilot')
+    await page.getByText(/4 synthetic buyers/).waitFor()
+    const step = async (cmd) => {
+      const before = await page
+        .locator('[data-version]')
+        .getAttribute('data-version')
+      await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith('/action')),
+        page.locator('[data-do="rehearse:' + cmd + '"]').click(),
+      ])
+      await page
+        .locator('[data-version="' + before + '"]')
+        .waitFor({ state: 'detached' })
+    }
+    for (const cmd of [
+      'quote',
+      'confirm',
+      'pay',
+      'deliver',
+      'next',
+      'snooze',
+      'next',
+      'next',
+      'repeat',
+      'second',
+      'replay',
+    ])
+      await step(cmd)
+    await page.locator('#labDays').fill('32')
+    await step('advance')
+    const treatment = page.locator('tr').filter({ hasText: 'Treatment' }).last()
+    await treatment.getByText('50%', { exact: true }).waitFor()
+    await treatment.getByText('Rp60.000', { exact: true }).waitFor()
+    await step('reproduce')
+    await step('refund')
+    await treatment.getByText('0%', { exact: true }).waitFor()
+    await click('Save for review')
+    await page.getByText('Captured', { exact: true }).waitFor()
     await page.close()
     console.log('Repeat purchase rehearsal passed')
   } finally {

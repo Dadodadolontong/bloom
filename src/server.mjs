@@ -1,5 +1,6 @@
 import * as recovery from './recovery.mjs'
 import { assessResolution, staffSummary } from './agent.mjs'
+import { rehearse } from './rehearsal.mjs'
 import { benchmark } from './benchmark.mjs'
 import { saveSuite, createRun, executeRun, score } from './evaluation.mjs'
 import {
@@ -738,6 +739,7 @@ async function action(b, user) {
       'shipment',
       'fulfill',
       'schedule',
+      'rehearse',
       'gradeCase',
       'complaint',
     ].includes(b.action)
@@ -765,6 +767,39 @@ async function action(b, user) {
       s.lastBackup = backup(db, dbFile)
       delete s.backupError
       return
+    case 'rehearse': {
+      if (b.cmd !== 'capture') return rehearse(s, user, b)
+      const lab = await rehearse(s, user, { ...b, cmd: 'view' })
+      if (lab.version !== b.version || !lab.events.length)
+        throw Error('Refresh or start a scenario first')
+      const id = crypto.randomUUID()
+      s.runs.unshift({
+        id,
+        title: 'Rehearsal · ' + lab.kind,
+        product: 'Sample',
+        revision: 'Guided v1',
+        status: 'Complete',
+        at: Date.now(),
+        model: 'Offline',
+        fingerprint: lab.version.slice(0, 12),
+        results: [
+          {
+            number: 1,
+            source: 'Rehearsal',
+            text: lab.kind + ' · ' + lab.actions.length + ' steps',
+            criteria:
+              'Check quotes, confirmation, delivery, holds and repeat timing.',
+            expected: 'Staff review',
+            actual: lab.step,
+            verdict: 'Captured',
+            output: lab.events
+              .map((x) => new Date(x.at).toISOString() + ' · ' + x.text)
+              .join('\n'),
+          },
+        ],
+      })
+      return { runId: id }
+    }
     case 'benchmark': {
       if (!demo) throw Error('Demo only')
       const run = await benchmark()
@@ -1368,6 +1403,7 @@ createServer(async (req, res) => {
                     copilot: s.agent.copilot,
                   },
                 }),
+            rehearsals: undefined,
             documents:
               user.role === 'admin'
                 ? s.documents?.map(({ id, productId, title, pages, at }) => ({

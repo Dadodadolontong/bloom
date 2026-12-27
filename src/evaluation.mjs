@@ -181,6 +181,9 @@ export function score(s, b, user) {
     ['Not run', 'Blocked', 'Error'].includes(row.verdict)
   )
     throw Error('Choose a completed response and grade')
+  if (r.benchmark && user.role !== 'cs')
+    throw Error('Sign in as CS to grade this run')
+  if (row.review) (row.previousReviews ??= []).push(row.review)
   row.review = {
     grade: b.grade,
     note:

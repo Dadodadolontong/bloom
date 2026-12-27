@@ -468,9 +468,7 @@ export async function reply(s, c, text) {
         ' Which product would you prefer?',
     }
   const index = s.products.indexOf(matches[0])
-  const previous = s.orders.find(
-    (o) => o.customer === c.id && !o.cancelled && !o.refunded,
-  )
+  const previous = s.orders.find((o) => o.customer === c.id && qualifies(o))
   const p =
     index >= 0
       ? index
@@ -498,7 +496,10 @@ export async function reply(s, c, text) {
     }
   const confirming = /^(confirm|ya|yes|setuju)$/i.test(t.trim()) && c.cart
   const reordering = /\b(reorder|pesan lagi|beli lagi)\b/.test(t)
-  const last = c.cart?.p === p ? c.cart : previous?.p === p ? previous : null
+  const history = s.orders.filter(
+    (o) => o.customer === c.id && o.p === p && qualifies(o),
+  )
+  const last = confirming ? c.cart : history[0]
   const choices = item.units
     .map((unit) => {
       const escaped = unit.label
@@ -529,6 +530,82 @@ export async function reply(s, c, text) {
   const exact = choices.filter((x) => x.match[0].trim() === t.trim())
   const selected =
     choices.length === 1 ? choices[0] : exact.length === 1 ? exact[0] : null
+  if (reordering && !selected && new Set(history.map((o) => o.unitId)).size > 1)
+    return {
+      fixed: true,
+      chooseUnit: true,
+      p,
+      text:
+        item.name + ' · ' + priceList(item) + '. Pilih satuan / Choose a unit.',
+    }
+  if (
+    /\b(expensive|mahal|kemahalan|cheapest|murah|hemat|best value)\b/.test(t)
+  ) {
+    const english = /expensive|cheapest|best value/.test(t)
+    const options = item.units
+      .filter((u) => u.stock > 0 && priced(u))
+      .sort((a, b) => a.price - b.price)
+    const cheap = options[0]
+    if (!cheap)
+      return { human: true, unavailable: true, text: 'No stock / Stok habis' }
+    const current =
+      selected?.unit ??
+      options.find((u) => u.id === (c.cart?.unitId ?? last?.unitId))
+    const describe = (u) =>
+      u.label +
+      ' · ' +
+      money(u.price) +
+      (sachetRate(u) ? ' (' + sachetRate(u) + ')' : '')
+    const objection = /expensive|mahal/.test(t)
+    const prefix = item.name + ' · '
+    if (
+      objection &&
+      (!current ? options.length === 1 : current.price <= cheap.price)
+    )
+      return {
+        fixed: true,
+        clearCart: true,
+        text:
+          prefix +
+          describe(cheap) +
+          (english
+            ? '. Would you like to wait? Reply LATER to pause reminders for 7 days.'
+            : '. Mau menunggu dulu? Balas NANTI untuk menunda pengingat selama 7 hari.'),
+      }
+    const comparable = options.filter(
+      (u) =>
+        sachetCount(u) > 0 && u.base === cheap.base && u.group === cheap.group,
+    )
+    const best = comparable.sort(
+      (a, b) => a.price / sachetCount(a) - b.price / sachetCount(b),
+    )[0]
+    let text =
+      prefix +
+      (english ? 'Lowest total: ' : 'Total terendah: ') +
+      describe(cheap)
+    if (best && comparable.includes(cheap) && comparable.length > 1) {
+      const tied = comparable.filter(
+        (u) => u.price * sachetCount(best) === best.price * sachetCount(u),
+      )
+      text +=
+        (english ? '. Best unit price: ' : '. Paling hemat per unit: ') +
+        tied.map(describe).join(' / ')
+    } else if (/hemat|best value/.test(t))
+      text += english
+        ? '. No comparable unit prices.'
+        : '. Harga per unit belum bisa dibandingkan.'
+    return {
+      fixed: true,
+      clearCart: true,
+      text:
+        text +
+        (english ? '. Reply BUY ' : '. Balas BELI ') +
+        item.name +
+        ' ' +
+        cheap.label +
+        (english ? ' to review.' : ' untuk cek total.'),
+    }
+  }
   if (
     index < 0 &&
     !confirming &&
@@ -585,22 +662,13 @@ export async function reply(s, c, text) {
       ? '. Balas SETUJU untuk mendapatkan tautan pembayaran.'
       : '. Reply CONFIRM to get the checkout link.')
   if (
+    confirming ||
     /\b(reorder|buy|checkout|order|pesan|beli)\b/.test(t) ||
     (selected &&
       (selected.match[1] || c.choosing === p) &&
       selected.match[0].trim() === t.trim())
   )
     return { cart: { p, q, price: unit.price, unitId: unit.id }, text: summary }
-  if (/\b(expensive|mahal|kemahalan)\b/.test(t)) {
-    const price = item.name + ' · ' + unit.label + ' · ' + money(unit.price)
-    return {
-      text:
-        price +
-        (/expensive/.test(t)
-          ? '. Would you like to wait? Reply LATER to pause reminders for 7 days.'
-          : '. Mau menunggu dulu? Balas NANTI untuk menunda pengingat selama 7 hari.'),
-    }
-  }
   const intent = /price|harga|expensive|mahal|cost/.test(t)
     ? 'price'
     : /hello|hi\b|halo|info|product/.test(t) || index >= 0

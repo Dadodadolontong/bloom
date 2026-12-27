@@ -1678,6 +1678,10 @@ document.onclick = (e) => {
       location.reload()
       return
     }
+    if (a === 'benchmark') {
+      activeRun = (await action({ action: a })).runId
+      return refresh()
+    }
     if (a === 'openRun') {
       activeRun = v
       return refresh()
@@ -3003,6 +3007,7 @@ function evaluations() {
   const setup =
     s.user.role === 'admin'
       ? '<article><div class="row"><h2>Test suites</h2>' +
+        (s.demo ? btn('Run 100 sales cases', 'benchmark') : '') +
         btn('New suite', 'editSuite', 'push') +
         '</div><p>Isolated synthetic conversations. No orders, notifications or WhatsApp sends. Model runs use your configured provider and may incur charges. Only approved knowledge is available.</p>' +
         suites
@@ -3031,12 +3036,14 @@ function evaluations() {
   if (!run) return setup + '<article>No runs yet.</article>'
   const rows = run.results
   const count = (v) => rows.filter((x) => x.verdict === v).length
-  const first = rows.slice(0, 30)
+  const first = run.benchmark ? rows : rows.slice(0, 30)
   const ok = first.filter((x) => x.review?.grade === 'OK').length
   const wrong = first.filter((x) => x.review?.grade === 'SALAH').length
   const graded = first.filter((x) => x.review).length
   const ready =
-    graded === first.length && ok >= Math.ceil(first.length * 0.8) && !wrong
+    graded === first.length &&
+    ok >= Math.ceil(first.length * (run.benchmark ? 0.9 : 0.8)) &&
+    !wrong
   return (
     setup +
     '<article><details><summary>Run history (' +
@@ -3074,7 +3081,12 @@ function evaluations() {
     ['Matched', 'Mismatch', 'Blocked', 'Not run', 'Error']
       .map((k) => pill(k + ' ' + count(k), k === 'Matched' ? 'green' : ''))
       .join('') +
-    '</div><p>Only routing and explicit checks are automated. CS must verify accuracy and wording. First ' +
+    '</div><p>Only routing and explicit checks are automated. CS must verify accuracy and wording. ' +
+    (run.benchmark
+      ? 'Independent CS target ≥90 OK and zero SALAH. Missing outputs ' +
+        rows.filter((x) => !x.output).length +
+        ' · '
+      : 'First ') +
     first.length +
     ' cases · ' +
     graded +
@@ -3115,6 +3127,7 @@ function evaluations() {
             ? '<p>' + h(x.review.by) + ' · ' + h(x.review.note) + '</p>'
             : '') +
           (run.status === 'Complete' &&
+          (!run.benchmark || s.user.role === 'cs') &&
           ['Matched', 'Mismatch'].includes(x.verdict)
             ? btn('Grade response', 'grade:' + x.number)
             : '') +

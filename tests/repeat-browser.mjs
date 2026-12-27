@@ -90,6 +90,8 @@ export async function rehearse(browser) {
     assert.match((await buyer()).chat.at(-1).text, /Running low/)
     await say('Too expensive')
     assert.match((await buyer()).chat.at(-1).text, /150.000.*LATER/)
+    await say('LATER')
+    assert.ok((await buyer()).pause)
     const repeat = await purchase('REORDER')
     assert.notEqual(first, repeat)
     assert.equal(
@@ -98,6 +100,21 @@ export async function rehearse(browser) {
     )
     await say('STOP')
     assert.equal((await buyer()).consent, false)
+    await action('product', {
+      name: 'Sample',
+      info: 'Test packs',
+      units: ['Mini', 'Box'].map((label, i) => ({
+        label,
+        price: i ? 90000 : 30000,
+        days: 20,
+        stock: 5,
+      })),
+    })
+    await say('BUY Sample Box')
+    await say('Kemahalan')
+    assert.match((await buyer()).chat.at(-1).text, /Mini.*30.000/)
+    await purchase('BUY Sample Mini')
+    assert.equal((await state()).orders[0].total, 30000)
     await page.close()
     console.log('Repeat purchase rehearsal passed')
   } finally {

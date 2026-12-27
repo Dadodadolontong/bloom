@@ -1,5 +1,6 @@
 import * as recovery from './recovery.mjs'
 import { assessResolution, staffSummary } from './agent.mjs'
+import { benchmark } from './benchmark.mjs'
 import { saveSuite, createRun, executeRun, score } from './evaluation.mjs'
 import {
   explainReview,
@@ -405,6 +406,8 @@ async function incoming(c, text, received = Date.now()) {
       )
   }
   receive(c, received)
+  if (result.clearCart || result.pause || result.stop || result.human)
+    delete c.cart
   if (result.stop) {
     c.consent = false
     ;(c.consentHistory ??= []).push({
@@ -762,6 +765,12 @@ async function action(b, user) {
       s.lastBackup = backup(db, dbFile)
       delete s.backupError
       return
+    case 'benchmark': {
+      if (!demo) throw Error('Demo only')
+      const run = await benchmark()
+      s.runs.unshift(run)
+      return { runId: run.id }
+    }
     case 'suite':
       return saveSuite(s, b)
     case 'gradeCase':

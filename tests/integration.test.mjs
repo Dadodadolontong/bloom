@@ -126,6 +126,17 @@ test('authenticated Evolution events, replay, checkout, payment and takeover', a
       .get('set-cookie')
       .split(';')[0]
     const state = async () => (await api('state')).json()
+    assert.equal((await api('public', { event: 'pay' })).status, 404)
+    assert.equal(
+      (
+        await api('action', {
+          action: 'shipment',
+          status: 'Packed',
+          version: 0,
+        })
+      ).status,
+      400,
+    )
     assert.deepEqual(await (await api('whatsapp', { pair: true })).json(), {
       state: 'close',
       qr: 'data:image/png;base64,TEST',

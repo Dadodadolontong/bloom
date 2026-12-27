@@ -1,0 +1,106 @@
+import { fork } from 'node:child_process'
+import { once } from 'node:events'
+import assert from 'node:assert/strict'
+
+export async function rehearse(browser) {
+  const origin = 'http://127.0.0.1:44185'
+  const server = fork('tests/demo-clock.mjs', [], {
+    env: {
+      ...process.env,
+      LIVE: '0',
+      DB_FILE: ':memory:',
+      PORT: '44185',
+      ADMIN_PASSWORD: '',
+      MODEL_URL: '',
+    },
+    stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
+  })
+  try {
+    await once(server.stdout, 'data')
+    const page = await browser.newPage()
+    page.setDefaultTimeout(5000)
+    const post = async (path, data = {}) => {
+      const r = await page.request.post(origin + '/' + path, {
+        headers: { origin },
+        data,
+      })
+      assert.ok(r.ok(), await r.text())
+      return r.json()
+    }
+    await post('action', {
+      action: 'add',
+      phone: '620000000001',
+      name: 'Rehearsal',
+    })
+    const state = () => post('state')
+    const id = (await state()).customers.find((c) => c.name === 'Rehearsal').id
+    const buyer = async () => (await state()).customers.find((c) => c.id === id)
+    const action = (action, fields = {}) =>
+      post('action', { action, id, ...fields })
+    const say = (text) => action('simulate', { text })
+    const advance = async (days) => {
+      const result = once(server, 'message')
+      server.send(days)
+      const [time] = await result
+      await page.clock.setFixedTime(new Date(time))
+    }
+    await action('mode', { mode: 'Autopilot' })
+    await action('consent')
+    await action('toggle', { k: 1 })
+    const purchase = async (text) => {
+      await say(text)
+      assert.match((await buyer()).chat.at(-1).text, /Reply CONFIRM/)
+      await say('CONFIRM')
+      const order = (await state()).orders[0]
+      assert.equal(order.customer, id)
+      await page.goto(order.url)
+      await page.getByText('Simulate payment', { exact: true }).click()
+      await page.getByText(/Demo payment confirmed/).waitFor()
+      return order.id
+    }
+    const first = await purchase('BUY Vitamin C')
+    await page.goto(origin)
+    const click = (name) =>
+      page.getByRole('button', { name, exact: true }).first().click()
+    await click('Orders')
+    for (const status of ['Packed', 'Shipped', 'Failed'])
+      await click('Simulate ' + status)
+    await page.getByText('Simulate Retry').waitFor()
+    assert.ok((await buyer()).recovery.lock)
+    await action('send', { text: 'We will retry delivery.' })
+    await advance(2)
+    assert.equal((await buyer()).mode, 'Human')
+    for (const status of ['Retry', 'Shipped', 'Delivered'])
+      await click('Simulate ' + status)
+    await page
+      .locator('summary')
+      .filter({ hasText: /SIM-.*Delivered/ })
+      .first()
+      .waitFor()
+    await action('recoveryControl', { mode: 'unlock' })
+    await action('send', { text: 'Delivery confirmed.' })
+    await action('recoveryControl', { mode: 'resolve' })
+    await advance(31)
+    await say('LATER')
+    assert.ok((await buyer()).pause)
+    await action('run')
+    assert.ok(!(await buyer()).chat.some((m) => m.reminder))
+    await advance(8)
+    await action('run')
+    assert.match((await buyer()).chat.at(-1).text, /Running low/)
+    await say('Too expensive')
+    assert.match((await buyer()).chat.at(-1).text, /150.000.*LATER/)
+    const repeat = await purchase('REORDER')
+    assert.notEqual(first, repeat)
+    assert.equal(
+      (await state()).orders.filter((o) => o.customer === id && o.paid).length,
+      2,
+    )
+    await say('STOP')
+    assert.equal((await buyer()).consent, false)
+    await page.close()
+    console.log('Repeat purchase rehearsal passed')
+  } finally {
+    server.kill()
+  }
+}

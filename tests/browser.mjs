@@ -1,3 +1,4 @@
+import { rehearse } from './repeat-browser.mjs'
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -471,6 +472,7 @@ try {
   await click('Settings')
   await page.getByText('Recent sensitive actions').click()
   await page.getByText('startPilot', { exact: true }).waitFor()
+  await rehearse(browser)
   console.log('Browser checks passed')
 } finally {
   await browser?.close()

@@ -581,7 +581,9 @@ export async function reply(s, c, text) {
     q +
     ' · ' +
     money(unit.price * q) +
-    '. Reply CONFIRM to get the checkout link.'
+    (/\b(pesan|beli)\b/.test(t)
+      ? '. Balas SETUJU untuk mendapatkan tautan pembayaran.'
+      : '. Reply CONFIRM to get the checkout link.')
   if (
     /\b(reorder|buy|checkout|order|pesan|beli)\b/.test(t) ||
     (selected &&
@@ -589,6 +591,16 @@ export async function reply(s, c, text) {
       selected.match[0].trim() === t.trim())
   )
     return { cart: { p, q, price: unit.price, unitId: unit.id }, text: summary }
+  if (/\b(expensive|mahal|kemahalan)\b/.test(t)) {
+    const price = item.name + ' · ' + unit.label + ' · ' + money(unit.price)
+    return {
+      text:
+        price +
+        (/expensive/.test(t)
+          ? '. Would you like to wait? Reply LATER to pause reminders for 7 days.'
+          : '. Mau menunggu dulu? Balas NANTI untuk menunda pengingat selama 7 hari.'),
+    }
+  }
   const intent = /price|harga|expensive|mahal|cost/.test(t)
     ? 'price'
     : /hello|hi\b|halo|info|product/.test(t) || index >= 0

@@ -402,6 +402,9 @@ export function packLookup(s, c, text) {
     return
   const remainder = tokens
     .reduce((a, x) => (' ' + a + ' ').replace(' ' + x + ' ', ' ').trim(), t)
+    .replace(/\bsatu\b/, (word) =>
+      specific && /\bharga\b/.test(t) ? '' : word,
+    )
     .replace(/\b(kalau|kalo|murah|cheapest)\b/g, '')
     .replace(
       /\b(opsi|pilihan|kemasan|ukuran|alternatif|varian|prices|options|sizes|packs|packages|paling|hemat|terbaik|aja|apa|saja|semua|available|which|are|your|all|can|i|see|photos|best|value)\b/g,

@@ -138,3 +138,39 @@ test('period metrics attribute a payment only to the latest matching tracked rem
   assert.equal(r.averageDays, 21)
   assert.equal(r.lift, null)
 })
+
+test('four mature buyers yield 50% versus zero and reversal clears repeat revenue', () => {
+  const { s, buyer } = setup()
+  const a = buyer(0.1)
+  buyer(0.2)
+  const control = buyer(0.9)
+  buyer(0.95)
+  const now = start + 61 * day
+  assert.equal(reminderBatch(s, control, start + 30 * day).length, 0)
+  assert.equal(reminderBatch(s, a, start + 30 * day).length, 1)
+  const o = order(s, a, 3, 1)
+  o.at = start + 31 * day
+  const event = {
+    total: 120000,
+    currency: 'IDR',
+    status: 'paid',
+    reference: 'repeat',
+  }
+  for (let i = 0; i < 2; i++) reconcile(s, o, event, 'Gateway', o.at)
+  function check(rate, perBuyer) {
+    const { treatment, control } = analytics(s, 90, now)
+    assert.deepEqual(
+      [treatment.rate, treatment.perBuyer, control.rate, control.perBuyer],
+      [rate, perBuyer, 0, 0],
+    )
+  }
+  check(0.5, 60000)
+  reconcile(
+    s,
+    o,
+    { ...event, status: 'refund', reference: 'reverse', amount: 120000 },
+    'Gateway',
+    o.at + day,
+  )
+  check(0, 0)
+})

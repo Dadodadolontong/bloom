@@ -98,6 +98,46 @@ After provider selection, validate each adapter in staging against the same scen
 - **Independent CS review.** Require 100 graded cases, at least 90 OK and zero SALAH. Missing, blocked or ungraded cases keep this gate pending. Automated assertions and assistant-assigned grades do not count. Report engineering completion and CS approval separately.
 - **Pilot decision.** Report rehearsal results as synthetic. Before real enrollment, separately verify providers in staging, confirm the handoff and fulfillment policies, and agree on a baseline, measurement window and lift target.
 
+## Iteration 5 — AI Quality & Learning Center
+
+**Goal.** A CS reviewer can flag a poor Inbox reply, explain what should change and verify the fix on a new draft. An administrator can see which product and cases improved, publish the reviewed change and roll it back. Extend Inbox, Evaluation and the existing product editors. Feedback alone never changes live behavior.
+
+**Starting point.** Keep the offline Sample benchmark, the legacy first-30 indicator and their existing thresholds. The Sample benchmark checks application behavior. It cannot certify FitMe or Nutro model replies. Carry forward Iteration 4's independent CS review as a separate open gate. Report product readiness separately for each product.
+
+### Sprint 1 — Grade real replies and establish a baseline
+
+- Give CS a Grade action on AI-authored Inbox replies. Distinguish generated drafts from messages customers received and preserve any staff edits separately. Record message ID, product, policy and knowledge revisions, model and time at generation. Mark unavailable historical context unknown. Never substitute today's configuration.
+- Reuse OK (ready to send), REVISI (correct but needs editing) and SALAH (wrong, unsafe or violates policy) in Inbox and Evaluation. Require an issue category and reason for both negative grades. Allow a preferred reply or expected action such as handoff. Record reviewer and time, retain earlier reviews and count only the latest grade per output. Keep missing, blocked and failed outputs visible and ungraded.
+- Track accuracy, safety, intent, sales approach and tone. Require SALAH for fabricated product facts, unsafe advice, disclosure of another buyer's data or unauthorized transactions. Flag critical issues for the CS lead. A revised grade must retain the original flag and its resolution history.
+- Build a per-product dashboard with review coverage, grade counts, critical issues and recurring categories. Separate Inbox, offline and model results. Show reviewed / eligible alongside OK / reviewed. Label selectively reviewed Inbox results so staff do not interpret them as overall accuracy.
+- Prepare separate versioned FitMe and Nutro suites using synthetic Indonesian, English and mixed-language questions. Start with 30 cases each, covering price, availability, BPOM, medical escalation, reorder confirmation, opt-out and delivery. Record expected actions, approved fact sources and CS criteria. Reconcile earlier blocked and mismatched cases before establishing a fresh published baseline.
+
+**Pass when** CS grades and revises one synthetic Inbox reply without sending anything. Two reviews of one output count once, both remain auditable and the other product's totals stay unchanged. Reject grading of buyer and staff messages on the server. Verify that a blocked case reduces coverage and cannot be graded.
+
+### Sprint 2 — Turn corrections into drafts and regression tests
+
+- Group feedback by product, category and revision. Link each proposed change to its supporting cases. Route factual errors to approved knowledge, price and stock errors to catalog owners, wording and sales issues to playbooks, and transaction or routing defects to engineering.
+- Generate a suggested edit from selected, sanitized examples. Show the current text, proposed change, evidence and intended effect. Allow admins to edit, reject or apply it to a saved draft. Detect stale drafts and preserve unrelated edits. Never infer a new product fact from a correction or weaken mandatory safeguards.
+- Let CS turn a correction into a synthetic regression case with an expected action and grading criteria. Review the example for identifiers and sensitive details before reuse. Keep raw conversations and notes in the restricted CRM. Exclude them from model prompts, exports and test fixtures. Provide manual drafting when a model is unavailable. Require explicit opt-in for paid model calls.
+- Keep catalog changes separate from policy publishing. For a catalog or code defect, track the owner and retest the corrected configuration before closing the issue.
+
+**Pass when** a FitMe price-objection correction produces a reusable test and a draft change. Rejecting a suggestion leaves all drafts untouched. Applying it changes only the selected draft. A stale suggestion cannot overwrite newer edits. Verify with a mock provider that no raw buyer details are transmitted.
+
+### Sprint 3 — Compare versions and approve publication
+
+- Run published and draft versions against the same frozen suite and synthetic context. Capture case IDs, model settings, catalog snapshot, policy and knowledge revisions, outputs and actions. Highlight unrelated configuration differences and prevent an invalid comparison from counting toward approval.
+- Show replies side by side with action changes, improved cases, regressions and unresolved failures. Compare the same case IDs. Require fresh independent CS grades on candidate outputs. Preserve baseline reviews. Show automated checks separately from CS decisions.
+- Add a product release check for the exact reviewed draft. Require all core and regression cases graded, at least 90% OK rounded up, zero SALAH, no unresolved critical issues and no failed mandatory action checks. A changed draft or relevant configuration invalidates approval. Require admin publication and record the reviewer, decision, run and resulting revision. Keep emergency rollback available and audited.
+- After publication, revisit flagged cases and compare new Inbox feedback with the baseline. Track checkout completion, handoffs, opt-outs and complaints separately. Use the controlled pilot to assess commercial lift.
+
+**Pass when** a browser walkthrough shows a failing baseline, a corrected draft, independent review, publication and rollback for one product while the other stays unchanged. Verify that 27 OK and 3 REVISI pass a 30-case suite, while one SALAH, one missing output, a failed mandatory check or a stale approval blocks publication.
+
+### Iteration 5 release checks
+
+- **Engineering.** Run `npm test`, `npm run lint`, `npm run browser` and `node tests/staff-browser.mjs` after each sprint. Add tests for role enforcement, review history, product isolation, redaction, stale approvals and rollback. Use synthetic records and mocked providers in automated checks. Document the CS and admin walkthroughs in README.md.
+- **CS acceptance.** Report the independent 100-case Sample review and each product's model evaluation separately. Record suite size, coverage, OK / REVISI / SALAH, blocked cases and sign-off revision. A mock or offline run cannot satisfy product model approval.
+- **Scope.** Defer automatic retraining, retrieval of approved examples during live chats and model fine-tuning until recurring failures justify them. Live enrollment and provider readiness remain separate decisions.
+
 ## Engineering notes
 
 Proposed stack is Next.js, TypeScript, PostgreSQL and Prisma with a background worker. Keep Evolution and checkout credentials server-side. Verify webhook authenticity, deduplicate events and reconcile uncertain sends before retrying. Restrict staff access by role and audit handoffs. Use synthetic records in tests and examples.

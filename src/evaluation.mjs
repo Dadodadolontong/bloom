@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { review } from './quality.mjs'
 import { evaluate } from './escalation.mjs'
 import { selectScript, packLookup } from './agent.mjs'
 import { decision, applyRules, mediaPlan, deliveryLimits } from './policy.mjs'
@@ -183,14 +184,5 @@ export function score(s, b, user) {
     throw Error('Choose a completed response and grade')
   if (r.benchmark && user.role !== 'cs')
     throw Error('Sign in as CS to grade this run')
-  if (row.review) (row.previousReviews ??= []).push(row.review)
-  row.review = {
-    grade: b.grade,
-    note:
-      b.grade === 'OK'
-        ? String(b.note || '').slice(0, 800)
-        : clean(b.note, 800),
-    by: user.name,
-    at: Date.now(),
-  }
+  review(row, b, user)
 }

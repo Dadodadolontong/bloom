@@ -781,6 +781,7 @@ function inbox() {
           date(m.at) +
           ' ' +
           h(m.status) +
+          gradeButton(m) +
           (m.role === 'customer'
             ? btn(
                 m.complaint ? 'Clear complaint' : 'Flag complaint',
@@ -807,7 +808,9 @@ function inbox() {
           notesAt(c, i + 1),
       )
       .join('') +
-    '</div><form data-action="send" class="row"><textarea class="grow" name="text" placeholder="Write a reply" required>' +
+    '</div>' +
+    draftReviews(c) +
+    '<form data-action="send" class="row"><textarea class="grow" name="text" placeholder="Write a reply" required>' +
     h(c.draft) +
     '</textarea><button class="primary">Send</button></form>' +
     (s.demo && s.user.role === 'admin'
@@ -1893,6 +1896,30 @@ document.onclick = (e) => {
       return refresh()
     }
     if (a === 'editSuite') return editSuite(v)
+    if (a === 'gradeInbox') {
+      const c = client(id),
+        m = [...c.chat, ...(c.aiDrafts || [])].find((x) => x.quality?.id === v),
+        x = m.quality
+      return modal(
+        'Review AI reply',
+        hiddenField('messageId', v) +
+          '<p>' +
+          h(m.text) +
+          '</p><small>' +
+          h(
+            [
+              m.status,
+              x.product,
+              x.model || 'Unknown',
+              'Policy ' + (x.revision ?? '?'),
+              'Knowledge ' + (x.knowledge ?? '?'),
+            ].join(' / '),
+          ) +
+          '</small>' +
+          reviewFields(x),
+        'gradeInbox',
+      )
+    }
     if (a === 'grade') return gradeCase(v)
     if (a === 'source') return readSource(v)
     if (a === 'staffEditor') return staffEditor(v)
@@ -3269,22 +3296,16 @@ function gradeCase(n) {
       h(x.output || x.reason) +
       '</p><b>' +
       h(x.criteria) +
-      '</b><label>Nilai CS' +
-      choices(
-        'grade',
-        [['', 'Choose a grade'], 'OK', 'REVISI', 'SALAH'],
-        x.review?.grade,
-      ) +
-      '</label><label>Koreksi atau alasan<textarea name="note" maxlength="800">' +
-      h(x.review?.note) +
-      '</textarea></label>',
+      '</b>' +
+      reviewFields(x),
     'gradeCase',
   )
 }
 function evaluations() {
   const { suites, runs, run } = evaluation
   const setup =
-    s.user.role === 'admin'
+    qualityPanel() +
+    (s.user.role === 'admin'
       ? '<article><div class="row"><h2>Test suites</h2>' +
         (s.demo ? btn('Run 100 sales cases', 'benchmark') : '') +
         btn('New suite', 'editSuite', 'push') +
@@ -3311,7 +3332,7 @@ function evaluations() {
           )
           .join('') +
         '</article>'
-      : ''
+      : '')
   if (!run) return setup + '<article>No runs yet.</article>'
   const rows = run.results
   const count = (v) => rows.filter((x) => x.verdict === v).length
@@ -3697,4 +3718,97 @@ async function showBrief(id) {
   )
   panel.open = true
   panel.scrollIntoView({ block: 'start' })
+}
+
+function gradeButton(m) {
+  return s.user.role === 'cs' && m.quality
+    ? btn(
+        m.quality.review?.grade || 'Grade AI reply',
+        'gradeInbox:' + m.quality.id,
+        'link',
+      )
+    : ''
+}
+function draftReviews(c) {
+  return c.aiDrafts?.length && s.user.role === 'cs'
+    ? '<details><summary>Generated drafts (' +
+        c.aiDrafts.length +
+        ')</summary>' +
+        c.aiDrafts
+          .slice()
+          .reverse()
+          .map((m) => '<p>' + h(m.text) + gradeButton(m) + '</p>')
+          .join('') +
+        '</details>'
+    : ''
+}
+function reviewFields(x) {
+  const r = x.review
+  return (
+    '<label>Nilai CS' +
+    choices(
+      'grade',
+      [['', 'Choose a grade'], 'OK', 'REVISI', 'SALAH'],
+      r?.grade,
+    ) +
+    '</label><label>Issue' +
+    choices('category', [['', 'None (OK)'], ...s.issues], r?.category) +
+    '</label><label>Koreksi atau alasan<textarea name="note" maxlength="800">' +
+    h(r?.note) +
+    '</textarea></label><label>Preferred reply or action<textarea name="preferred" maxlength="800">' +
+    h(r?.preferred) +
+    '</textarea></label>' +
+    (x.previousReviews || [])
+      .map(
+        (y) =>
+          '<p>' +
+          h(date(y.at) + ' · ' + y.by + ' · ' + y.grade + ' · ' + y.note) +
+          '</p>',
+      )
+      .join('')
+  )
+}
+function qualityPanel() {
+  return (
+    '<article><h2>AI quality</h2><p>All runs by product. Inbox reviews are selective and may not reflect overall accuracy.</p>' +
+    evaluation.summary
+      .map(
+        (g) =>
+          '<p><b>' +
+          h(g.product + ' · ' + g.source) +
+          '</b> · Reviewed ' +
+          g.graded +
+          '/' +
+          g.total +
+          ' · OK ' +
+          g.OK +
+          '/' +
+          g.graded +
+          ' · REVISI ' +
+          g.REVISI +
+          ' · SALAH ' +
+          g.SALAH +
+          ' · Missing or blocked ' +
+          g.missing +
+          ' · Open critical ' +
+          g.critical +
+          '<br>' +
+          h(
+            Object.entries(g.categories)
+              .map(([k, v]) => k + ' ' + v)
+              .join(' · '),
+          ) +
+          '</p>',
+      )
+      .join('') +
+    (s.user.role === 'admin'
+      ? '<form class="row" data-action="coreSuite">' +
+        choices(
+          'productId',
+          s.products.map((p) => [p.id, p.name]),
+        ) +
+        '<button>Create 30 core cases</button></form>'
+      : '') +
+    '</article>'
+  )
 }

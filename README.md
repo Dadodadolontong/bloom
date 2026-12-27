@@ -292,3 +292,9 @@ Simulate Returned on a shipped or delivered order. An admin can choose Resolve r
 Dashboard → Pilot report shows the buyer funnel for the selected period. Rehearsal shows the same calculation for its own trailing 90 simulated days. Each stage counts distinct buyers with links created in that period. Paid orders and fulfillment dates must also be in the window. Cancelled and fully refunded orders do not qualify for payment or delivery. Drop-offs compare checkout to payment, payment to delivery and delivery to another paid order. Reminder recipients are a separate branch. A buyer's first repeat following delivery is attributed if it follows a matching product reminder within seven days. The remainder includes inbound orders and control buyers. Holds count distinct buyers per recorded reason. These period counts differ from the mature pilot cohort and do not establish causal lift.
 
 Run `node --test tests/returns.test.mjs tests/iteration4.test.mjs tests/rehearsal-clock.test.mjs` for the focused checks. The browser suites exercise all three return decisions, tracking isolation, review permissions and replay.
+
+## AI quality review
+
+In Evaluation create 30 core cases separately for FitMe and Nutro. Check each expected route against approved product information before running Published. Reconcile unresolved cases from earlier reports manually using synthetic examples. Offline results are not model approval. Use model requires a configured provider and can incur charges.
+
+In Inbox sign in as CS and choose Grade AI reply or expand Generated drafts. OK means ready, REVISI needs editing and SALAH is incorrect or unsafe. Select an issue and enter a reason for negative grades. Mark critical issues SALAH. Regrading keeps history. Evaluation shows selective Inbox coverage separately from test runs. Run `node --test tests/quality.test.mjs` for focused checks.

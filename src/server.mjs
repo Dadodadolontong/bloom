@@ -3,6 +3,14 @@ import * as recovery from './recovery.mjs'
 import { assessResolution, staffSummary } from './agent.mjs'
 import { correctAddress, resolveReturn } from './returns.mjs'
 import { rehearse } from './rehearsal.mjs'
+import {
+  stamp,
+  rememberDraft,
+  gradeInbox,
+  issues,
+  summary,
+  coreCases,
+} from './quality.mjs'
 import { benchmark } from './benchmark.mjs'
 import { saveSuite, createRun, executeRun, score } from './evaluation.mjs'
 import {
@@ -134,6 +142,10 @@ s.agent ??= {
   copilot: false,
 }
 s.runs ??= []
+for (const c of s.customers)
+  for (const m of c.chat)
+    if (m.role === 'agent' && !m.quality && !m.reminder && m.text)
+      m.quality = { id: crypto.randomUUID(), product: 'Unknown', at: m.at }
 for (const run of s.runs)
   if (run.status === 'Running') run.status = 'Interrupted'
 const pending = new Map()
@@ -262,7 +274,7 @@ async function send(
   role = 'agent',
   image,
   actor,
-  { reminder = false, batch, acknowledgement = false } = {},
+  { reminder = false, batch, acknowledgement = false, model } = {},
 ) {
   if (!text?.trim()) throw Error('Empty message')
   const photo =
@@ -284,6 +296,7 @@ async function send(
     status: demo ? 'Simulated' : 'Unconfirmed',
   }
   if (reminder) c.last = m.at
+  if (role === 'agent' && !reminder) stamp(s, c, m, model)
   c.chat.push(m)
   c.draft = ''
   save()
@@ -401,7 +414,9 @@ async function sendOptions(c, answer, ticket, index = 0) {
     return
   }
   try {
-    await send(c, part.text, 'agent', part.image)
+    await send(c, part.text, 'agent', part.image, undefined, {
+      model: s.agent.model || 'Rules',
+    })
     if (index + 1 < messages.length) {
       pending.set(c.id, ticket)
       setTimeout(
@@ -569,7 +584,7 @@ async function incoming(c, text, received = Date.now()) {
             )
               c.recovery.retryAt = Date.now() + recovery.minute
           }
-          if (!answer.human) c.draft = answer.text
+          if (!answer.human) rememberDraft(s, c, answer.text, s.agent.model)
           save()
         }),
       )
@@ -593,7 +608,7 @@ async function incoming(c, text, received = Date.now()) {
   }
   if (c.mode === 'Copilot') {
     if (result.checkout && c.cart) c.cart.confirmed = true
-    c.draft = result.checkout ? '' : result.text
+    rememberDraft(s, c, result.checkout ? '' : result.text)
     c.reason = result.checkout
       ? 'Cart confirmed. Use Create checkout to send the link.'
       : ''
@@ -776,6 +791,7 @@ async function action(b, user) {
       'fulfill',
       'schedule',
       'rehearse',
+      'gradeInbox',
       'gradeCase',
       'complaint',
     ].includes(b.action)
@@ -841,6 +857,18 @@ async function action(b, user) {
       const run = await benchmark()
       s.runs.unshift(run)
       return { runId: run.id }
+    }
+    case 'gradeInbox':
+      return gradeInbox(c, b, user)
+    case 'coreSuite': {
+      const p = s.products.find((x) => x.id === b.productId)
+      const result = saveSuite(s, {
+        productId: p.id,
+        title: p.name + ' / Core v1',
+        scenarios: JSON.stringify(coreCases(p.name)),
+      })
+      s.suites.at(-1).core = true
+      return result
     }
     case 'suite':
       return saveSuite(s, b)
@@ -1446,6 +1474,8 @@ createServer(async (req, res) => {
         }
         if (path === '/evaluation')
           return out({
+            issues,
+            summary: summary(s),
             suites: user.role === 'admin' ? s.suites || [] : [],
             runs: s.runs.map(({ id, title, at, revision, status }) => ({
               id,
@@ -1473,6 +1503,7 @@ createServer(async (req, res) => {
                     copilot: s.agent.copilot,
                   },
                 }),
+            issues,
             rehearsals: undefined,
             documents:
               user.role === 'admin'

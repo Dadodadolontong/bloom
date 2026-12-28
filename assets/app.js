@@ -1896,6 +1896,7 @@ document.onclick = (e) => {
       return refresh()
     }
     if (a === 'editSuite') return editSuite(v)
+    if (a === 'regression' || a === 'propose') return feedbackForm(a, v)
     if (a === 'gradeInbox') {
       const c = client(id),
         m = [...c.chat, ...(c.aiDrafts || [])].find((x) => x.quality?.id === v),
@@ -3305,6 +3306,15 @@ function evaluations() {
   const { suites, runs, run } = evaluation
   const setup =
     qualityPanel() +
+    feedbackPanel() +
+    (s.user.role === 'admin' &&
+    suites.some((u) => u.reviewId && u.id === run?.suiteId)
+      ? '<article><form class="row" data-action="resolveIssue">' +
+        hiddenField('runId', run.id) +
+        '<label>Resolution for ' +
+        h(run.title) +
+        '<input name="note" required></label><button>Close after CS retest</button></form></article>'
+      : '') +
     (s.user.role === 'admin'
       ? '<article><div class="row"><h2>Test suites</h2>' +
         (s.demo ? btn('Run 100 sales cases', 'benchmark') : '') +
@@ -3327,7 +3337,9 @@ function evaluations() {
               '<label><input type="checkbox" name="model"> Use model</label><button class="primary" ' +
               (run?.status === 'Running' ? 'disabled' : '') +
               '>Run suite</button>' +
-              btn('Edit cases', 'editSuite:' + u.id) +
+              (u.reviewId
+                ? 'Frozen regression'
+                : btn('Edit cases', 'editSuite:' + u.id)) +
               '</form>',
           )
           .join('') +
@@ -3810,5 +3822,127 @@ function qualityPanel() {
         '<button>Create 30 core cases</button></form>'
       : '') +
     '</article>'
+  )
+}
+
+function feedbackPanel() {
+  const admin = s.user.role === 'admin'
+  return (
+    '<article><h2>Feedback queue</h2>' +
+    (evaluation.queue
+      .map(
+        (g) =>
+          '<details><summary>' +
+          h(
+            [
+              g.product,
+              g.category,
+              g.revision,
+              g.items.length + ' reviews',
+            ].join(' · '),
+          ) +
+          '</summary>' +
+          g.items
+            .map(
+              (x) =>
+                '<p>' +
+                h(
+                  x.source + ' · ' + x.by + ' · ' + date(x.at) + ' · ' + x.note,
+                ) +
+                '<br>' +
+                h(x.preferred) +
+                ' ' +
+                (!x.saved
+                  ? btn('Create regression', 'regression:' + x.id)
+                  : admin
+                    ? btn('Suggest fix', 'propose:' + x.id)
+                    : 'Regression saved') +
+                '</p>',
+            )
+            .join('') +
+          '</details>',
+      )
+      .join('') || '<p>No open corrections.</p>') +
+    evaluation.proposals
+      .map(
+        (p) =>
+          '<details><summary>' +
+          h([p.status, p.product, p.category, p.route, p.owner].join(' · ')) +
+          '</summary><p>' +
+          h(p.example) +
+          ' — ' +
+          h(p.criteria) +
+          '</p><p>Current playbooks · ' +
+          h(p.before || 'None') +
+          '</p><p>' +
+          h(p.phrases) +
+          ' · ' +
+          h(p.instructions) +
+          (p.resolution
+            ? ' · ' + h(p.resolution.by + ' · ' + p.resolution.note)
+            : '') +
+          '</p>' +
+          (admin && p.status === 'Open'
+            ? '<form data-action="decide">' +
+              hiddenField('proposalId', p.id) +
+              (p.route === 'Playbook'
+                ? '<label>Proposed additional instruction<textarea name="instructions">' +
+                  h(p.instructions) +
+                  '</textarea></label>'
+                : '') +
+              choices(
+                'choice',
+                p.route === 'Playbook'
+                  ? [
+                      ['Reject', 'Reject'],
+                      ['Apply', 'Apply to saved draft'],
+                    ]
+                  : ['Reject'],
+              ) +
+              '<button>Record decision</button></form>'
+            : '') +
+          '</details>',
+      )
+      .join('') +
+    '</article>'
+  )
+}
+function feedbackForm(a, v) {
+  const x = evaluation.queue.flatMap((g) => g.items).find((x) => x.id === v)
+  const play = ['Tone', 'Sales approach'].includes(x.category)
+  modal(
+    a === 'regression' ? 'Synthetic regression' : 'Assign correction',
+    hiddenField('reviewId', v) +
+      '<p>' +
+      h(x.category + ' · ' + x.note) +
+      '</p>' +
+      (a === 'regression'
+        ? (x.productId
+            ? ''
+            : choices(
+                'productId',
+                s.products.map((p) => [p.id, p.name]),
+              )) +
+          '<label>New synthetic question<textarea required name="example"></textarea></label><label>Criteria<textarea required name="criteria"></textarea></label>' +
+          choices('expected', [
+            'reply',
+            'review',
+            'urgent',
+            'order',
+            'hold',
+            'stop',
+          ]) +
+          '<label><input type="checkbox" required name="checked"> I removed personal and sensitive details. This example is safe for model testing.</label>'
+        : choices('route', [
+            ...(play ? ['Playbook'] : []),
+            'Knowledge',
+            'Catalog',
+            'Engineering',
+          ]) +
+          '<label>Owner<input required name="owner"></label>' +
+          (play
+            ? '<label>Playbook trigger from synthetic question<input name="phrases"></label><label><input type="checkbox" name="model"> Use configured model for this synthetic example (may incur charges)</label>'
+            : '')),
+    a,
   )
 }

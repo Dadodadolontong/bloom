@@ -298,3 +298,9 @@ Run `node --test tests/returns.test.mjs tests/iteration4.test.mjs tests/rehearsa
 In Evaluation create 30 core cases separately for FitMe and Nutro. Check each expected route against approved product information before running Published. Reconcile unresolved cases from earlier reports manually using synthetic examples. Offline results are not model approval. Use model requires a configured provider and can incur charges.
 
 In Inbox sign in as CS and choose Grade AI reply or expand Generated drafts. OK means ready, REVISI needs editing and SALAH is incorrect or unsafe. Select an issue and enter a reason for negative grades. Mark critical issues SALAH. Regrading keeps history. Evaluation shows selective Inbox coverage separately from test runs. Run `node --test tests/quality.test.mjs` for focused checks.
+
+### From correction to draft
+
+Open Evaluation → Feedback queue. Create a regression with a fresh synthetic question, expected action and criteria. Review for sensitive details before confirming. An administrator can select Suggest fix, assign an owner and route factual issues to Knowledge, pricing or stock to Catalog and routing bugs to Engineering. For Tone or Sales approach select Playbook and enter a trigger from the synthetic question. The default suggestion uses local templates. Optional model generation sends only the issue category and approved synthetic example and criteria, and may incur charges. Review the proposed additional instruction, then reject or apply it to the saved product draft. A stale suggestion must be regenerated. No proposal automatically publishes.
+
+After the assigned fix, rerun its frozen regression. CS must mark the matched output OK. An administrator records the resolution with Close after CS retest on that run.

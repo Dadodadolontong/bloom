@@ -81,6 +81,7 @@ export function outputs(s) {
     for (const row of r.results)
       rows.push({
         row,
+        revision: r.revision,
         productId: r.productId,
         product: r.product,
         source: r.model === 'Offline' ? 'Offline' : 'Model',

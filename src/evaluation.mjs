@@ -7,6 +7,8 @@ import { item, clean } from './knowledge.mjs'
 
 export function saveSuite(s, b) {
   item(s, b.productId)
+  if (b.suiteId && s.suites?.some((u) => u.id === b.suiteId && u.reviewId))
+    throw Error('Regression cases are frozen')
   const cases = JSON.parse(b.scenarios)
   if (!Array.isArray(cases) || !cases.length || cases.length > 100)
     throw Error('Enter 1–100 synthetic cases')
@@ -38,6 +40,7 @@ export function saveSuite(s, b) {
     }),
   }
   s.suites ??= []
+  if (s.suites.find((u) => u.id === suite.id)?.core) suite.core = true
   if (
     b.suiteId &&
     !s.suites.some((x) => x.id === b.suiteId && x.productId === b.productId)

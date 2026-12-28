@@ -65,3 +65,88 @@ test('product suites have 30 distinct cases and blocked outputs count against co
   })
   assert.deepEqual([g.total, g.graded, g.missing], [2, 1, 1])
 })
+
+import { regression, propose, decide, workQueue } from '../src/feedback.mjs'
+function feedbackFixture() {
+  const row = {
+    review: { id: 'review', note: 'Private note', category: 'Sales approach' },
+    text: 'Private conversation',
+  }
+  const s = {
+    policyDraft: { rules: [] },
+    products: [{ id: 'a', name: 'FitMe' }],
+    customers: [],
+    runs: [{ productId: 'a', results: [row] }],
+    agent: { provider: 'custom', model: 'synthetic' },
+  }
+  const b = {
+    reviewId: 'review',
+    example: 'Harga mahal',
+    criteria: 'Offer an affordable pack',
+    checked: 'on',
+    expected: 'reply',
+    route: 'Playbook',
+    owner: 'Lead',
+    phrases: 'mahal',
+  }
+  return { s, b }
+}
+test('synthetic correction never sends raw notes and can only add a scoped draft', async () => {
+  const { s, b } = feedbackFixture()
+  assert.throws(() =>
+    regression(s, { ...b, example: 'Phone +62 111 111 111' }, cs),
+  )
+  regression(s, b, cs)
+  assert.ok(workQueue(s)[0].items[0].saved)
+  const result = await propose(
+    s,
+    { ...b, model: 'on' },
+    cs,
+    { MODEL_URL: 'https://example.invalid' },
+    { get: () => 'fake' },
+    async (url, opts) => {
+      assert.ok(!opts.body.includes('Private'))
+      assert.ok(opts.body.includes('Harga mahal'))
+      return Response.json({
+        choices: [{ message: { content: 'Offer affordable options.' } }],
+      })
+    },
+  )
+  decide(s, { ...result, choice: 'Apply', instructions: 'Ask the budget' }, cs)
+  assert.equal(s.policyDraft.rules[0].scope, 'a')
+  assert.equal(s.policyDraft.rules[0].instructions, 'Ask the budget')
+  assert.throws(() => decide(s, { ...result, choice: 'Apply' }, cs))
+})
+test('rejected or stale suggestions preserve other edits', async () => {
+  const { s, b } = feedbackFixture()
+  regression(s, b, cs)
+  decide(s, { ...(await propose(s, b, cs)), choice: 'Reject' }, cs)
+  assert.deepEqual(s.policyDraft.rules, [])
+  const result = await propose(s, b, cs)
+  s.policyDraft.rules.push({ scope: 'b' })
+  assert.throws(
+    () => decide(s, { ...result, choice: 'Apply' }, cs),
+    /Draft changed/,
+  )
+  assert.deepEqual(s.policyDraft.rules, [{ scope: 'b' }])
+})
+
+import { resolveIssue } from '../src/feedback.mjs'
+test('manual fixes require a new matched CS retest before closing', async () => {
+  const { s, b } = feedbackFixture()
+  const { suiteId } = regression(s, b, cs)
+  await propose(s, { ...b, route: 'Catalog' }, cs)
+  const row = { verdict: 'Matched' }
+  s.runs.push({
+    id: 'run',
+    at: Date.now(),
+    status: 'Complete',
+    suiteId,
+    results: [row],
+  })
+  const resolution = { runId: 'run', note: 'Price corrected' }
+  assert.throws(() => resolveIssue(s, resolution, cs))
+  row.review = { role: 'cs', grade: 'OK' }
+  resolveIssue(s, resolution, cs)
+  assert.equal(workQueue(s).length, 0)
+})

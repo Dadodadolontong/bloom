@@ -1,3 +1,10 @@
+import {
+  resolveIssue,
+  workQueue,
+  regression,
+  propose,
+  decide,
+} from './feedback.mjs'
 import { changeBrief } from './brief.mjs'
 import * as recovery from './recovery.mjs'
 import { assessResolution, staffSummary } from './agent.mjs'
@@ -791,6 +798,7 @@ async function action(b, user) {
       'fulfill',
       'schedule',
       'rehearse',
+      'regression',
       'gradeInbox',
       'gradeCase',
       'complaint',
@@ -858,6 +866,14 @@ async function action(b, user) {
       s.runs.unshift(run)
       return { runId: run.id }
     }
+    case 'resolveIssue':
+      return resolveIssue(s, b, user)
+    case 'regression':
+      return regression(s, b, user)
+    case 'propose':
+      return propose(s, b, user, e, keys)
+    case 'decide':
+      return decide(s, b, user)
     case 'gradeInbox':
       return gradeInbox(c, b, user)
     case 'coreSuite': {
@@ -1476,6 +1492,8 @@ createServer(async (req, res) => {
           return out({
             issues,
             summary: summary(s),
+            queue: workQueue(s),
+            proposals: s.proposals || [],
             suites: user.role === 'admin' ? s.suites || [] : [],
             runs: s.runs.map(({ id, title, at, revision, status }) => ({
               id,

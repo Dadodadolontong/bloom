@@ -1,4 +1,11 @@
 import {
+  checkDirectPublish,
+  pair,
+  compare as compareRelease,
+  release,
+  rollback,
+} from './releases.mjs'
+import {
   resolveIssue,
   workQueue,
   regression,
@@ -748,6 +755,10 @@ function audit(user, b, status) {
       'restoreBrief',
       'publishBrief',
       'publish',
+      'releaseRules',
+      'rollbackRules',
+      'decide',
+      'resolveIssue',
       'publishProductRules',
       'product',
       'run',
@@ -876,12 +887,22 @@ async function action(b, user) {
       return decide(s, b, user)
     case 'gradeInbox':
       return gradeInbox(c, b, user)
+    case 'releaseRules':
+      release(s, b, user)
+      pending.clear()
+      return
+    case 'rollbackRules':
+      rollback(s, b, user)
+      pending.clear()
+      return
     case 'coreSuite': {
+      if (s.suites?.some((x) => x.core && x.productId === b.productId))
+        throw Error('Core suite already exists. Edit the existing cases.')
       const p = s.products.find((x) => x.id === b.productId)
       const result = saveSuite(s, {
         productId: p.id,
         title: p.name + ' / Core v1',
-        scenarios: JSON.stringify(coreCases(p.name)),
+        scenarios: JSON.stringify(coreCases(p.name, s.demo)),
       })
       s.suites.at(-1).core = true
       return result
@@ -891,19 +912,32 @@ async function action(b, user) {
     case 'gradeCase':
       score(s, b, user)
       return
+    case 'compareRules':
     case 'startRun': {
       if (s.runs.some((r) => r.status === 'Running'))
         throw Error('An evaluation is already running')
-      const job = createRun(s, b)
-      s.runs.unshift(job.run)
+      const jobs = b.action === 'compareRules' ? pair(s, b) : [createRun(s, b)]
+      if (b.action === 'compareRules') {
+        const [base, candidate] = jobs
+        ;(s.releaseSnapshots ??= {})[candidate.run.id] = {
+          catalog: base.state.products,
+          agent: base.state.agent,
+          baseline: base.state.policy,
+          candidate: candidate.state.policy,
+        }
+      }
+      for (const job of jobs) s.runs.unshift(job.run)
       save()
-      setImmediate(() =>
-        executeRun(job, b.model === 'on', e, keys, save).catch(() => {
-          job.run.status = 'Interrupted'
-          save()
-        }),
-      )
-      return { runId: job.run.id }
+      setImmediate(async () => {
+        for (const job of jobs)
+          try {
+            await executeRun(job, b.model === 'on', e, keys, save)
+          } catch {
+            job.run.status = 'Interrupted'
+            save()
+          }
+      })
+      return { runId: jobs.at(-1).run.id }
     }
     case 'serviceHours':
       s.policyDraft.hours = schedule(b)
@@ -1112,10 +1146,12 @@ async function action(b, user) {
       s.policyDraft.instructions = fields(defaults.instructions, b)
       return
     case 'publishProductRules':
+      checkDirectPublish(s, b.productId)
       publishProductRules(s, b.productId)
       pending.clear()
       return
     case 'publish':
+      if (!b.version) checkDirectPublish(s)
       publish(s, b.version)
       pending.clear()
       return
@@ -1209,13 +1245,16 @@ async function action(b, user) {
       const check = await evaluate(s, c, text)
       if (check.fixed) return check
       if (check.sensitive) throw Error(explainReview(check.reason, text))
-      return await draft(
+      const suggestion = await draft(
         { ...s, decision: decision(s, c, text) },
         c,
         text,
         e,
         keys,
       )
+      if (suggestion.text && !suggestion.human && !suggestion.checkout)
+        rememberDraft(s, c, suggestion.text, s.agent.model)
+      return suggestion
     }
     case 'checkout':
       await send(
@@ -1491,6 +1530,22 @@ createServer(async (req, res) => {
         if (path === '/evaluation')
           return out({
             issues,
+            comparison: compareRelease(
+              s,
+              s.runs.find((x) => x.id === b.runId) || s.runs[0],
+            ),
+            releases: (s.releases || []).map(
+              ({ id, product, version, reviewers, by, rolledBack, at }) => ({
+                id,
+                product,
+                version,
+                reviewers,
+                by,
+                rolledBack,
+                at,
+                current: s.versions.length === version,
+              }),
+            ),
             summary: summary(s),
             queue: workQueue(s),
             proposals: s.proposals || [],

@@ -137,7 +137,10 @@ test('manual fixes require a new matched CS retest before closing', async () => 
   const { suiteId } = regression(s, b, cs)
   await propose(s, { ...b, route: 'Catalog' }, cs)
   const row = { verdict: 'Matched' }
+  s.versions = []
+  const { run } = createRun(s, { suiteId })
   s.runs.push({
+    ...run,
     id: 'run',
     at: Date.now(),
     status: 'Complete',
@@ -147,6 +150,143 @@ test('manual fixes require a new matched CS retest before closing', async () => 
   const resolution = { runId: 'run', note: 'Price corrected' }
   assert.throws(() => resolveIssue(s, resolution, cs))
   row.review = { role: 'cs', grade: 'OK' }
+  s.products[0].revision = 3
+  assert.throws(() => resolveIssue(s, resolution, cs), /Retest/)
+  delete s.products[0].revision
   resolveIssue(s, resolution, cs)
   assert.equal(workQueue(s).length, 0)
+})
+
+import {
+  compare,
+  pair,
+  release,
+  rollback,
+  checkDirectPublish,
+} from '../src/releases.mjs'
+import { defaults } from '../src/policy.mjs'
+import { createRun, score } from '../src/evaluation.mjs'
+
+const admin = { role: 'admin', name: 'Lead' }
+function paired() {
+  const s = {
+    versions: [{}],
+    policy: structuredClone(defaults),
+    policyDraft: structuredClone(defaults),
+    customers: [],
+    products: [
+      { id: 'a', name: 'FitMe' },
+      { id: 'b', name: 'Nutro' },
+    ],
+    agent: { model: 'Demo', autopilot: true },
+    suites: [
+      {
+        title: 'Core',
+        core: true,
+        productId: 'a',
+        id: 'core',
+        cases: coreCases('FitMe').map((x, i) => ({ ...x, number: i + 1 })),
+      },
+    ],
+  }
+  s.policyDraft.rules.push({ scope: 'a', id: '1' }, { scope: 'b', id: '2' })
+  s.runs = pair(s, { productId: 'a', model: 'on' }).map((x) => x.run)
+  const [base, r] = s.runs
+  assert.deepEqual(base.results, r.results)
+  for (const run of s.runs) {
+    run.status = 'Complete'
+    run.usedModel = true
+    for (const row of run.results)
+      Object.assign(row, {
+        actual: row.expected,
+        output: 'Synthetic',
+        verdict: 'Matched',
+      })
+  }
+  for (const row of r.results)
+    score(
+      s,
+      {
+        runId: r.id,
+        number: row.number,
+        ...(row.number <= 27
+          ? { grade: 'OK' }
+          : { grade: 'REVISI', category: 'Tone', note: 'Shorten' }),
+      },
+      cs,
+    )
+  return { s, r }
+}
+test('27 of 30 independent approvals release only the reviewed product and rollback retains other drafts', () => {
+  const { s, r } = paired()
+  assert.deepEqual(compare(s, r).blocks, [])
+  assert.throws(() => checkDirectPublish(s, 'a'))
+  assert.throws(() => checkDirectPublish(s))
+  assert.throws(() => score(s, { runId: r.id, number: 2, grade: 'OK' }, admin))
+  assert.throws(() => release(s, { runId: r.id }, cs))
+  release(s, { runId: r.id }, admin)
+  assert.deepEqual(
+    s.policy.rules.map((x) => x.scope),
+    ['a'],
+  )
+  assert.throws(() => release(s, { runId: r.id }, admin))
+  rollback(s, { releaseId: s.releases[0].id }, admin)
+  assert.equal(s.policy.rules.length, 0)
+  assert.equal(s.policyDraft.rules.length, 2)
+  assert.equal(s.versions.length, 3)
+})
+test('publication rejects stale inputs, incomplete grades, failures, critical flags and offline comparisons', () => {
+  for (const invalidate of [
+    (s, r) => (r.results[0].review.grade = 'SALAH'),
+    (s, r) => delete r.results[0].review,
+    (s, r) => (r.results[0].review.grade = 'REVISI'),
+    (s, r) => (r.results[0].verdict = 'Mismatch'),
+    (s, r) => (r.results[0].output = ''),
+    (s, r) => (r.release.model = false),
+    (s, r) => (r.usedModel = false),
+    (s) => (s.agent.model = 'other'),
+    (s) => (s.products[0].revision = 2),
+    (s) => (s.suites[0].cases[0].criteria = 'Edited'),
+    (s) => (s.policyDraft.rules[0].intent = 'Changed'),
+    (s) =>
+      (s.runs[0].results[0].review = {
+        critical: true,
+        category: 'Unsafe advice',
+      }),
+  ]) {
+    const { s, r } = paired()
+    invalidate(s, r)
+    assert.throws(() => release(s, { runId: r.id }, admin))
+    assert.equal(s.versions.length, 1)
+  }
+})
+
+import { runCase } from '../src/evaluation.mjs'
+import { seed } from '../src/core.mjs'
+test('starter cases distinguish tracking in a demo and a live handoff', async () => {
+  for (const demo of [true, false]) {
+    const s = seed(true)
+    s.demo = demo
+    s.policy = structuredClone(defaults)
+    for (const x of coreCases(s.products[0].name, demo).slice(24, 27)) {
+      const result = await runCase(s, s.products[0].id, x, false)
+      assert.equal(result.verdict, 'Matched')
+    }
+  }
+})
+
+test('snooze replies retain their reply route and record the hold separately', async () => {
+  const s = seed(true)
+  s.policy = structuredClone(defaults)
+  for (const expected of ['reply', 'hold']) {
+    const result = await runCase(
+      s,
+      s.products[0].id,
+      { text: 'Later', expected },
+      false,
+    )
+    assert.equal(result.actual, 'reply')
+    assert.equal(result.paused, true)
+    assert.equal(result.verdict, 'Matched')
+  }
 })

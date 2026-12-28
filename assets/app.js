@@ -1819,6 +1819,18 @@ document.onclick = (e) => {
   if (!cmd) return
   perform(async () => {
     const [a, v, status, version] = cmd.split(':')
+    if (a === 'releaseRules' || a === 'rollbackRules') {
+      if (
+        !confirm(
+          a === 'releaseRules'
+            ? 'Publish the reviewed product rules?'
+            : 'Roll back the current product release?',
+        )
+      )
+        return
+      await action({ action: a, runId: v, releaseId: v })
+      return refresh()
+    }
     if (a === 'editBrief') return editBrief(v)
     if (a === 'briefTemplate') {
       const editor = dialog.querySelector('#approved')
@@ -2272,7 +2284,7 @@ document.onsubmit = (e) => {
         dialog.innerHTML = profile(client(id))
         return
       }
-      if (a === 'startRun') activeRun = r.runId
+      if (a === 'startRun' || a === 'compareRules') activeRun = r.runId
       if (a === 'compare') return showComparison(r)
       if (a === 'play') {
         if (r.prompt) {
@@ -3306,6 +3318,7 @@ function evaluations() {
   const { suites, runs, run } = evaluation
   const setup =
     qualityPanel() +
+    releasePanel(run) +
     feedbackPanel() +
     (s.user.role === 'admin' &&
     suites.some((u) => u.reviewId && u.id === run?.suiteId)
@@ -3348,13 +3361,18 @@ function evaluations() {
   if (!run) return setup + '<article>No runs yet.</article>'
   const rows = run.results
   const count = (v) => rows.filter((x) => x.verdict === v).length
-  const first = run.benchmark ? rows : rows.slice(0, 30)
+  const first =
+    run.benchmark || run.release || run.candidateId ? rows : rows.slice(0, 30)
   const ok = first.filter((x) => x.review?.grade === 'OK').length
   const wrong = first.filter((x) => x.review?.grade === 'SALAH').length
   const graded = first.filter((x) => x.review).length
   const ready =
     graded === first.length &&
-    ok >= Math.ceil(first.length * (run.benchmark ? 0.9 : 0.8)) &&
+    ok >=
+      Math.ceil(
+        first.length *
+          (run.benchmark || run.release || run.candidateId ? 0.9 : 0.8),
+      ) &&
     !wrong
   return (
     setup +
@@ -3398,7 +3416,9 @@ function evaluations() {
       ? 'Independent CS target ≥90 OK and zero SALAH. Missing outputs ' +
         rows.filter((x) => !x.output).length +
         ' · '
-      : 'First ') +
+      : run.release || run.candidateId
+        ? 'Paired review · '
+        : 'First ') +
     first.length +
     ' cases · ' +
     graded +
@@ -3407,7 +3427,11 @@ function evaluations() {
     ' OK · ' +
     wrong +
     ' SALAH · ' +
-    (ready ? 'CS threshold met' : 'CS threshold pending') +
+    (run.release || run.candidateId
+      ? 'See product release checks above'
+      : ready
+        ? 'CS threshold met'
+        : 'CS threshold pending') +
     '</p>' +
     rows
       .map(
@@ -3421,11 +3445,12 @@ function evaluations() {
           ' ' +
           h(x.review?.grade) +
           '</summary><small>' +
-          h(x.source) +
+          h(x.caseSource || x.source) +
           ' · Expected ' +
           h(x.expected) +
           ' · Actual ' +
           h(x.actual) +
+          (x.paused ? ' (snooze)' : '') +
           ' · ' +
           (x.photos || 0) +
           ' photos</small><p>' +
@@ -3439,7 +3464,15 @@ function evaluations() {
             ? '<p>' + h(x.review.by) + ' · ' + h(x.review.note) + '</p>'
             : '') +
           (run.status === 'Complete' &&
-          (!run.benchmark || s.user.role === 'cs') &&
+          !run.published &&
+          !run.resolvedIssue &&
+          (!(
+            run.benchmark ||
+            run.release ||
+            run.candidateId ||
+            run.regression
+          ) ||
+            s.user.role === 'cs') &&
           ['Matched', 'Mismatch', 'Captured'].includes(x.verdict)
             ? btn('Grade response', 'grade:' + x.number)
             : '') +
@@ -3782,7 +3815,7 @@ function reviewFields(x) {
 }
 function qualityPanel() {
   return (
-    '<article><h2>AI quality</h2><p>All runs by product. Inbox reviews are selective and may not reflect overall accuracy.</p>' +
+    '<article><h2>AI quality</h2><p>Creating core or regression cases enables reviewed publication for that product. Create a core suite to compare and publish its rules.</p><p>All runs by product. Inbox reviews are selective and may not reflect overall accuracy.</p>' +
     evaluation.summary
       .map(
         (g) =>
@@ -3944,5 +3977,120 @@ function feedbackForm(a, v) {
             ? '<label>Playbook trigger from synthetic question<input name="phrases"></label><label><input type="checkbox" name="model"> Use configured model for this synthetic example (may incur charges)</label>'
             : '')),
     a,
+  )
+}
+
+function releasePanel(run) {
+  const admin = s.user.role === 'admin',
+    { comparison: c, releases, suites } = evaluation
+  const forms = suites
+    .filter((x) => x.core)
+    .map(
+      (x) =>
+        '<form class="row" data-action="compareRules">' +
+        hiddenField('productId', x.productId) +
+        '<b>' +
+        h(x.title) +
+        '</b><label><input type="checkbox" name="model"> Use model twice per suite (may incur charges)</label><button>Compare product rules</button></form>',
+    )
+    .join('')
+  const history = releases
+    .map(
+      (r) =>
+        '<p>' +
+        h(
+          [
+            r.product,
+            'v' + r.version,
+            date(r.at),
+            r.by,
+            'CS ' + r.reviewers.join(', '),
+            r.rolledBack ? 'Rolled back by ' + r.rolledBack.by : '',
+          ].join(' · '),
+        ) +
+        (admin && r.current
+          ? btn('Roll back product', 'rollbackRules:' + r.id)
+          : '') +
+        '</p>',
+    )
+    .join('')
+  if (!forms && !history && !c && !run?.candidateId) return ''
+  let view = run?.candidateId
+    ? btn('Open candidate', 'openRun:' + run.candidateId)
+    : ''
+  if (c) {
+    const out = (x) =>
+      '<div><b>' +
+      h(
+        [x.actual, x.paused ? 'snooze' : '', x.verdict, x.review?.grade]
+          .filter(Boolean)
+          .join(' · '),
+      ) +
+      '</b><p>' +
+      h(x.output || x.reason) +
+      '</p></div>'
+    const diff = run.results
+      .map((x, i) => {
+        const y = c.base?.results[i]
+        if (!y) return ''
+        const label =
+          y.verdict !== 'Matched' && x.verdict === 'Matched'
+            ? 'Improved'
+            : y.verdict === 'Matched' && x.verdict !== 'Matched'
+              ? 'Regression'
+              : x.verdict !== 'Matched'
+                ? 'Unresolved'
+                : x.output !== y.output || x.actual !== y.actual
+                  ? 'Changed'
+                  : 'Same'
+        return (
+          '<details><summary>' +
+          h(x.number + ' · ' + label + ' · ' + x.text) +
+          '</summary><div class="quality-diff">' +
+          out(y) +
+          out(x) +
+          '</div></details>'
+        )
+      })
+      .join('')
+    view =
+      '<h3>' +
+      h(run.product) +
+      ' · Published vs product draft</h3><p>' +
+      h(
+        [
+          run.release.provider,
+          run.model,
+          'Knowledge v' + run.release.knowledge,
+          'Policy v' + run.release.version,
+        ].join(' · '),
+      ) +
+      '</p><p>' +
+      c.graded +
+      '/' +
+      run.results.length +
+      ' CS grades · ' +
+      c.ok +
+      ' OK · ' +
+      (c.graded - c.ok - c.wrong) +
+      ' REVISI · ' +
+      c.wrong +
+      ' SALAH · ' +
+      c.missing +
+      ' missing · ' +
+      c.failed +
+      ' failed or pending</p><p>' +
+      h(c.blocks.join(' · ') || 'Ready for publication') +
+      '</p>' +
+      btn('Open baseline', 'openRun:' + run.baselineId) +
+      (admin && !c.blocks.length
+        ? btn('Publish reviewed rules', 'releaseRules:' + run.id, 'primary')
+        : '') +
+      '<details><summary>Compare replies and actions</summary>' +
+      diff +
+      '</details>'
+  }
+  return (
+    '<article><h2>Product releases</h2>' + forms + view + history + '</article>'
   )
 }

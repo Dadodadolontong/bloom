@@ -3,7 +3,7 @@ import { generate } from './agent.mjs'
 import { changeRule } from './policy.mjs'
 import { clean, item } from './knowledge.mjs'
 import { outputs } from './quality.mjs'
-import { saveSuite } from './evaluation.mjs'
+import { createRun, saveSuite } from './evaluation.mjs'
 
 export function fingerprint(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -82,6 +82,8 @@ export async function propose(s, b, user, env, keys, request) {
   const x = find(s, b.reviewId),
     suite = s.suites?.find((u) => u.reviewId === x.id)
   if (!suite) throw Error('Save a reviewed synthetic regression first')
+  if (s.proposals?.some((p) => p.reviewId === x.id && p.status === 'Open'))
+    throw Error('Decide the open suggestion first')
   const p = item(s, suite.productId)
   const route = b.route
   if (!routes.includes(route)) throw Error('Select an owner')
@@ -181,6 +183,12 @@ export function resolveIssue(s, b, user) {
     row.review.grade !== 'OK'
   )
     throw Error('A passing regression with independent CS approval is required')
+  const current = createRun(s, {
+    suiteId: suite.id,
+    revision: run.revision === 'Draft' ? 'draft' : 'live',
+  })
+  if (current.run.fingerprint !== run.fingerprint)
+    throw Error('Retest the current configuration')
   const x = find(s, suite.reviewId)
   const proposal = s.proposals?.find(
     (p) => p.reviewId === x.id && ['Open', 'Applied'].includes(p.status),
@@ -200,6 +208,7 @@ export function resolveIssue(s, b, user) {
     by: user.name,
     note: clean(b.note, 500),
   }
+  run.resolvedIssue = x.id
   proposal.status = 'Resolved'
   proposal.resolution = review.resolution
 }

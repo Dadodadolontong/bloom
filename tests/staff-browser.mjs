@@ -1,11 +1,21 @@
+import { createServer } from 'node:http'
+import { reviewRelease } from './quality-browser.mjs'
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 for (const demo of [false, true]) {
+  const mock = createServer((req, res) => {
+    req.resume()
+    res.end(JSON.stringify({ choices: [{ message: { content: 'ASK' } }] }))
+  })
+  mock.listen(0, '127.0.0.1')
+  await once(mock, 'listening')
   const server = spawn(process.execPath, ['src/server.mjs'], {
     env: {
       ...process.env,
+      MODEL_URL: 'http://127.0.0.1:' + mock.address().port,
+      MODEL_KEY: 'synthetic',
       LIVE: demo ? '0' : '1',
       DB_FILE: ':memory:',
       ADMIN_PASSWORD: 'synthetic admin',
@@ -27,7 +37,9 @@ for (const demo of [false, true]) {
     page.on('pageerror', (e) => console.error(e))
     page.on('dialog', async (d) => {
       console.log(d.message())
-      await d.dismiss()
+      if (/^(Publish the reviewed|Roll back the current)/.test(d.message()))
+        await d.accept()
+      else await d.dismiss()
     })
     const click = (name) =>
       page.getByRole('button', { name, exact: true }).first().click()
@@ -87,8 +99,10 @@ for (const demo of [false, true]) {
     await page.getByText('First response performance').waitFor()
     await click('Sign out')
     await page.getByRole('heading', { name: 'Bloom · Sign in' }).waitFor()
+    if (demo) await reviewRelease(page, login, click, account)
     console.log('Staff login and sign-out passed')
   } finally {
+    mock.close()
     await browser?.close()
     server.kill()
     if (server.exitCode === null && !server.signalCode)

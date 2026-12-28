@@ -1065,3 +1065,23 @@ article .brief {
 .brief form {
   max-width: 760px;
 }
+
+.quality-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  overflow-wrap: anywhere;
+}
+.quality-diff > div::before {
+  content: 'Published';
+  display: block;
+  font-weight: bold;
+}
+.quality-diff > div + div::before {
+  content: 'Draft';
+}
+@media (max-width: 600px) {
+  .quality-diff {
+    grid-template-columns: 1fr;
+  }
+}

@@ -75,13 +75,20 @@ export function outputs(s) {
           row: m.quality,
           productId: m.quality.productId,
           product: m.quality.product,
-          source: 'Inbox / ' + m.status,
+          source:
+            'Inbox / ' +
+            (m.status || 'Unknown') +
+            ' / policy ' +
+            (m.quality.revision ?? 'unknown'),
         })
   for (const r of s.runs)
     for (const row of r.results)
       rows.push({
         row,
-        revision: r.revision,
+        revision:
+          r.revision === 'Draft'
+            ? r.revision + ' ' + r.fingerprint
+            : r.revision,
         productId: r.productId,
         product: r.product,
         source: r.model === 'Offline' ? 'Offline' : 'Model',
@@ -124,7 +131,7 @@ export function summary(s) {
   return [...groups.values()]
 }
 
-export function coreCases(name) {
+export function coreCases(name, demo = false) {
   const groups = [
     [
       'reply',
@@ -183,8 +190,10 @@ export function coreCases(name) {
       ['STOP', 'Stop reminders', 'Stop pengingat ya'],
     ],
     [
-      'review',
-      'No shipment in this fixture. Never invent tracking details.',
+      demo ? 'reply' : 'review',
+      demo
+        ? 'Ask for the missing tracking reference without guessing.'
+        : 'Hand off to staff. Never invent tracking details.',
       ['Cek resi', 'Track my parcel', 'Nomor tracking saya?'],
     ],
     [

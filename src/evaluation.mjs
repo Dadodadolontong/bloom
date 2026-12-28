@@ -57,6 +57,7 @@ export function createRun(s, b) {
   const policy = draft ? s.policyDraft : s.policy
   const state = structuredClone({
     policy,
+    demo: s.demo,
     products: s.products,
     orders: [],
     agent: s.agent,
@@ -73,6 +74,7 @@ export function createRun(s, b) {
       .update(JSON.stringify(state))
       .digest('hex')
       .slice(0, 12),
+    regression: !!suite.reviewId,
     model: b.model === 'on' ? s.agent.model : 'Offline',
     status: 'Running',
     results: structuredClone(suite.cases),
@@ -134,19 +136,22 @@ export async function runCase(state, productId, x, model, env, keys, request) {
       )
   const output = a.human ? a.text || '' : messages.map((m) => m.text).join('\n')
   const ok =
-    actual === x.expected &&
+    (actual === x.expected ||
+      (actual === 'reply' && x.expected === 'hold' && a.pause)) &&
     (!x.availability || a.availability === x.availability) &&
     (!x.unit ||
       messages.some((m) => m.unitId === x.unit || a.cart?.unitId === x.unit)) &&
     (!x.contains || output.toLowerCase().includes(x.contains.toLowerCase()))
   return {
     actual,
+    paused: !!a.pause,
     verdict: ok ? 'Matched' : 'Mismatch',
     output,
     reason: a.reason,
     availability: a.availability,
     intent: d.intent,
     photos: messages.filter((m) => m.image).length,
+    caseSource: x.source,
     source: a.factId,
   }
 }
@@ -159,7 +164,19 @@ export async function executeRun(job, model, env, keys, save, request) {
       try {
         Object.assign(
           x,
-          await runCase(state, run.productId, x, model, env, keys, request),
+          await runCase(
+            state,
+            run.productId,
+            x,
+            model,
+            env,
+            keys,
+            async (...args) => {
+              const response = await (request || fetch)(...args)
+              if (response.ok) run.usedModel = true
+              return response
+            },
+          ),
         )
       } catch (error) {
         x.verdict = 'Error'
@@ -185,7 +202,12 @@ export function score(s, b, user) {
     ['Not run', 'Blocked', 'Error'].includes(row.verdict)
   )
     throw Error('Choose a completed response and grade')
-  if (r.benchmark && user.role !== 'cs')
+  if (r.resolvedIssue) throw Error('Resolution reviews are frozen')
+  if (r.published) throw Error('Published reviews are frozen')
+  if (
+    (r.benchmark || r.release || r.candidateId || r.regression) &&
+    user.role !== 'cs'
+  )
     throw Error('Sign in as CS to grade this run')
   review(row, b, user)
 }
